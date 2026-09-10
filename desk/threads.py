@@ -1,0 +1,1069 @@
+r"""The thread and day file store the desk foreman skill reads and writes.
+
+A thread is one long-running concern, keyed by a work item number or a slug for
+something that has not been given one yet, e.g. AB#94266 or scone-alerting. Its file
+lives at _Runs/threads/<key>.md and carries four fixed headings in a fixed order:
+Rulings, Traps, Waiting on me and Blocked on a person. A day file is the other axis, one
+per calendar day at _Runs/<YYYY>/<MM>/<YYYY-MM-DD>.md, holding the screens the foreman
+opened that day in the order it opened them.
+
+Waiting on me and Blocked on a person are two queues and not one, which is why the
+fourth heading exists rather than everything unfinished sharing the third. A ruling the
+foreman owes is his own to make and its clock is his own; a role assignment somebody
+else has to grant is a person to chase, and the difference between asked nine days ago
+and asked nobody yet is the whole content of that row. The open screen prints them as
+DECISIONS and OUTSIDE, and one section holding both could not fill either.
+
+Above the first heading the file carries its own status, being one line reading
+`Opened YYYY-MM-DD` and, once the thread ends, one reading `Closed YYYY-MM-DD`. Both
+live in the preamble the parser already carried through untouched, so a hand-written
+title above them survives and so do they. The dates are in the file rather than taken
+off the filesystem because every write here goes through write_text_atomic, which
+replaces the destination with a fresh temp file, so a thread's creation time on disk is
+really the time of its last write and would age every thread at zero days. A file this
+module did not create carries no stamp, and list_threads answers None for it rather
+than guessing a date.
+
+Closing is what makes the set of open threads a finite thing to print. A thread file
+persists after the work ends, so without a mark the morning screen would enumerate
+every thread the desk has ever opened. There is no reopen: a thread is closed once and
+the line is one a person can delete by hand if it was closed by mistake, which is the
+honest tool for a mistake that should be rare rather than a second state machine.
+
+REPO is a module level path so a test can monkeypatch it the way run_record.py's
+callers monkeypatch RECORD_DIR: every function below reads the bare name at call time
+rather than closing over a value taken at import time, so rebinding threads.REPO
+redirects every path this module computes without needing a second knob anywhere.
+There is no repository-relative fallback baked in beyond that; REPO defaults to three
+levels above this file (desk -> _Tooling -> repo root), which is the same relationship
+_Tooling/work has to the checkout it serves.
+
+Mirrors _Tooling/work/tests in its import shape: there is no __init__.py at the package
+root, so pytest inserts this directory onto sys.path and `import threads` resolves
+threads.py directly, the same way `import run_record` resolves there. Module names
+across the two directories stay distinct on purpose.
+
+A ruling's inputs live inside a fenced code block so the repository's prose lint, which
+forbids a bullet list carrying numbers dressed as prose, leaves them alone; the block
+holds one `name = value, measured YYYY-MM-DD` line per input. Traps and the blocked
+list are plain one-line bullets with no numbers to protect. Nothing here writes over
+part of a file it did not touch: append_ruling and append_trap always read the whole
+file, add one entry to the section they own, and rewrite the whole file, so a thread
+picked up after weeks away still opens intact.
+
+Every one of those entries is a single line, so a line break inside a ruling's text, a
+trap's text or an input's name, value or measured date is refused with a ValueError
+before anything reaches disk. Escaping the break and unescaping it on read would round
+trip too, but it would put a literal \n into a file whose whole point is that a person
+opens it and reads it, and it would leave a second transformation sitting between what
+the caller passed and what the file says. Refusing is loud, and the behaviour it
+replaces was silent: the entry was written, then read_thread dropped it with no
+exception, and an embedded line that happened to read `## Traps` moved every entry
+after it under the wrong heading.
+
+The same rule reaches further than line breaks. Every entry is handed to the reader
+that will parse it on the way back in, and refused unless what comes back equals what
+the caller passed, so a measured date of "09/01/2026", an empty value and an input
+name that begins with three backticks are all refused rather than written and then
+quietly dropped. The reader itself is the authority, not a pattern that models part of
+it: modelling _INPUT_LINE alone let a fence-shaped name through, because _parse_rulings
+tests _is_fence before it tests _INPUT_LINE. Section splitting treats the three
+headings as hard boundaries that bound any fence, which is what keeps an unbalanced
+fence in a hand-edited file from swallowing the two sections after it, and anything
+written above the first heading is carried through rather than dropped.
+
+A key is one path segment, letters, digits, dot, dash and underscore, and lowercased.
+Lowercasing is the honest answer on the only platform this runs on: Windows compares
+file names case insensitively, so `Scone` and `scone` are one file whatever this module
+believes, and a case sensitive story would only have meant read, write and adopt each
+guessing at a different one. The character set is ASCII, so lowercasing here matches
+what the filesystem does exactly rather than approximately.
+"""
+
+import contextlib
+import datetime as dt
+import io
+import os
+import re
+import tempfile
+import time
+import warnings
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent.parent
+
+RULINGS = "## Rulings"
+TRAPS = "## Traps"
+WAITING = "## Waiting on me"
+BLOCKED = "## Blocked on a person"
+HEADINGS = (RULINGS, TRAPS, WAITING, BLOCKED)
+
+_RULING_HEAD = re.compile(r"^- (.*) \(dated (\d{4}-\d{2}-\d{2})\)$")
+_INPUT_LINE = re.compile(r"^  (.+) = (.+), measured (\d{4}-\d{2}-\d{2})$")
+_ITEM_LINE = re.compile(r"^- (.*)$")
+# The dated form of an item line, which is what append_decision and append_blocked now
+# write. Same shape as a ruling head on purpose, so the three dated sections of a thread
+# file read the same way to a person opening it.
+_DATED_ITEM = re.compile(r"^- (.*) \(dated (\d{4}-\d{2}-\d{2})\)$")
+_OPENED_LINE = re.compile(r"^Opened (\d{4}-\d{2}-\d{2})$")
+_CLOSED_LINE = re.compile(r"^Closed (\d{4}-\d{2}-\d{2})$")
+_FENCE = re.compile(r"^\s*(?:```|~~~)")
+# Matched with fullmatch, never with match: an anchored $ also matches just before a
+# trailing newline, so "abc\n" and "con\n" both passed as keys and read as neither the
+# abc thread nor an error, and the write died as an OSError from the filesystem.
+_KEY = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+
+_INPUT_KEYS = ("name", "value", "measured")
+
+# Half a second at most for a refusal that can still clear, which is the only kind that
+# reaches the loop at all: a destination that cannot be written is raised on the first
+# look instead. The budget is what a reader holding the file needs, plus room for the
+# scheduler; at a tenth of a second one append in roughly 1,400 still lost the race and
+# raised, which is a flake rather than a fault but the wrong answer either way. It is
+# never an unbounded loop, and half a second is inside what a person waits for a refusal.
+_REPLACE_ATTEMPTS = 50
+_REPLACE_PAUSE = 0.01
+
+# Ten seconds at most for the lock, which is a different budget for a different thing: a
+# writer queued behind other writers is waiting for work that is really happening, so the
+# bound only has to be shorter than a person's patience and longer than a real queue.
+_LOCK_ATTEMPTS = 1000
+_LOCK_PAUSE = 0.01
+
+# Half a second of contention before a waiter asks whether the holder is still alive, and
+# it asks exactly once. Asking on every turn of the loop is what made the check cost more
+# than the thing it fixed: with four threads appending forty traps each, a liveness probe
+# per attempt turned a suite that ran in seconds into one that ran for 487, and 157 of the
+# 160 appends then timed out rather than queueing. Contention that clears in half a second
+# is a real writer ahead of you, so the question is only worth asking after that.
+_LOCK_STALE_AFTER = 50
+
+# Reserved on Windows with any extension, so _Runs/threads/con.md is the console rather
+# than a file: the write appears to succeed and the thread is simply never there.
+_RESERVED = frozenset(
+    ["con", "prn", "aux", "nul"]
+    + ["com%d" % n for n in range(1, 10)]
+    + ["lpt%d" % n for n in range(1, 10)])
+
+# Every character str.splitlines breaks on, not just \n, because a lone \r or a U+2028
+# would split a line in two on the way back in exactly the same way.
+_LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+
+
+def _is_fence(line):
+    """True for a line that opens or closes a fenced block, indented or not.
+
+    The ruling input block is written indented two spaces, so a bare equality test
+    against three backticks misses it and leaves the parser blind to the one fence this
+    module writes on purpose.
+    """
+    return bool(_FENCE.match(line))
+
+
+def _one_line(label, value):
+    """The value as the single line it will be written as, or a ValueError.
+
+    A non string is refused rather than formatted. Coercing it with %s meant a value of
+    None was written as the word None and read back as the word None, so a caller who
+    had simply passed the wrong thing got a plausible looking entry instead of an
+    error, and nothing downstream could tell the mistake from a deliberate note.
+    """
+    if not isinstance(value, str):
+        raise ValueError(
+            "%s must be a string; %r would be written as the text %r and read back as "
+            "that text rather than as what was passed" % (label, value, "%s" % (value,)))
+    text = value
+    if text == "":
+        raise ValueError(
+            "%s may not be empty; an empty entry reads back as nothing worth having and "
+            "an empty input field does not read back at all" % (label,))
+    for char in _LINE_BREAKS:
+        if char in text:
+            raise ValueError(
+                "%s may not contain a line break; a thread entry is one line, and an "
+                "embedded break is either dropped on read or moves the entries after it "
+                "under the wrong heading (got %r)" % (label, text))
+    return text
+
+
+def _reads_back_as(label, lines, reader, expected):
+    """The entry's lines back again, or a ValueError if the reader returns anything else.
+
+    The reader that will parse the entry is the only honest test of whether the entry
+    can be parsed. An earlier version of this guard modelled _INPUT_LINE instead, and
+    the model was wrong in a way the pattern could not show: _parse_rulings tests
+    _is_fence before it tests _INPUT_LINE, so an input named with three backticks wrote
+    a line the guard called perfect and the reader treated as a fence, dropping that
+    input and flipping fence state so the rest of the block went with it. Three of
+    three inputs written, one read back, no exception. Running the real reader over the
+    real lines cannot drift from the reader that way, and it costs one parse of one
+    entry per write.
+    """
+    got = reader(list(lines))
+    if got != expected:
+        raise ValueError(
+            "%s does not read back as it was written and would be dropped or corrupted "
+            "silently; %r reads back as %r rather than %r"
+            % (label, list(lines), got, expected))
+    return list(lines)
+
+
+def repo_root():
+    return REPO
+
+
+def thread_path(key):
+    """The file for one thread key, which is one lowercased path segment and nothing else.
+
+    Without this an innocent looking key walks straight out of the store: a key of
+    "../../escaped" wrote a thread two directories above _Runs/threads, where nothing
+    would ever read it again. The key is also lowercased, because the only platform
+    this runs on compares file names case insensitively, so a thread written as Scone
+    and read as scone is one file whatever this module pretends, and read, write and
+    adopt have to agree on which name that is.
+    """
+    if not isinstance(key, str) or not _KEY.fullmatch(key):
+        raise ValueError(
+            "a thread key must be one path segment of letters, digits, dots, dashes and "
+            "underscores, starting and ending on a letter or digit, so it cannot walk out "
+            "of the thread directory (got %r)" % (key,))
+    lowered = key.lower()
+    if lowered.split(".")[0] in _RESERVED:
+        raise ValueError(
+            "%r is a reserved device name on Windows, so writing that thread would go to "
+            "the device and the file would never appear" % (key,))
+    return REPO / "_Runs" / "threads" / ("%s.md" % lowered)
+
+
+def prompt_folder(key):
+    """The folder holding one thread's dispatched prompts, beside its thread file.
+
+    dispatch.save_prompt derives the same path from thread_path, so the two agree by
+    construction rather than by both spelling the layout. Named here because adopt has
+    to move it with the thread file and because the wave plan is rebuilt by reading it.
+    """
+    return thread_path(key).with_suffix("")
+
+
+def day_path(date):
+    """The day file for one calendar date, its parent directories already made.
+
+    Called for its path alone in places that never append through this module, so the
+    directory has to exist by the time the caller gets the path back rather than only
+    once something is written through append_screen.
+    """
+    path = REPO / "_Runs" / ("%04d" % date.year) / ("%02d" % date.month) / \
+        (date.isoformat() + ".md")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def write_text_atomic(path, text):
+    """Replace a file's whole contents, or leave the old contents exactly as they were.
+
+    Opening the destination for writing truncates it before a single byte of the new text
+    is encoded, so a value Python cannot encode, a full disk or a crash part way through
+    emptied the file and took the old contents with it. Every append here reads the whole
+    file and rewrites it, so that window was the difference between refusing one entry and
+    losing a thread. The new text goes to a sibling temp file first and os.replace moves
+    it over the destination, which is atomic for a same directory replace on Windows as
+    well as on posix, so a reader sees either the old file or the new one and never a half
+    written one.
+
+    The temp file's name comes from tempfile.mkstemp in the destination's own directory,
+    not from the process id. A pid is only unique between processes, so two threads in one
+    process shared one temp name and wrote over each other's partial file: measured under
+    four threads, the destination was observably absent for hundreds of samples mid run
+    and one run finished with it gone altogether. mkstemp costs nothing and removes the
+    class of failure rather than narrowing it. The handle is flushed and fsynced before
+    the replace, because without that a power loss can commit the rename ahead of the
+    data and leave a present, empty, atomically renamed file.
+
+    The text is encoded before the temp file is created, so a string Python cannot encode
+    is refused without anything being created and deleted on the way. That guard lives
+    here rather than in each caller so the thread store and the seen state behave
+    identically, which is the honest version of the claim that they share one fix.
+
+    Shared with seen.py, which writes the one other file this package owns.
+    """
+    text.encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    try:
+        handle = io.open(fd, "w", encoding="utf-8", newline="\n")
+    except BaseException:
+        # io.open never took the descriptor, so this is the only owner that can close it.
+        os.close(fd)
+        _remove(tmp_name)
+        raise
+    try:
+        # The with block owns the descriptor from here, which is why nothing below closes
+        # it again: a second close can land on whatever file has since reused the number.
+        with handle as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _replace(tmp_name, str(path))
+    except BaseException:
+        _remove(tmp_name)
+        raise
+
+
+def _remove(name):
+    try:
+        os.unlink(name)
+    except OSError:
+        pass
+
+
+def _replace(tmp_name, target):
+    """os.replace, retried briefly while Windows refuses a rename another handle is on.
+
+    The replace is atomic, but on Windows it is not contention free: a rename over a file
+    another handle has open gets ACCESS_DENIED rather than a queue. Measured with four
+    threads and 240 writes over one file, 67 raised PermissionError with winerror 5, while
+    the destination was never missing and no temp was left behind, so the data was always
+    safe and the call was not.
+
+    Two things bound what this is allowed to cost. A destination that is not writable at
+    all cannot clear however long anyone waits, so it is raised on the first look rather
+    than after the whole budget: a read only file burned a measured 1.015 seconds before
+    failing. And the budget itself is half a second rather than a second, because the
+    writers in this module now serialize on a lock, so the only collisions left are
+    against a reader holding the file for the length of one read. A tenth of a second was
+    the first cut of that and was too short: one append in roughly 1,400 still lost the
+    race and raised. A person with the thread open in an editor still gets a refusal, and
+    now gets it promptly.
+
+    Retrying a permanent condition is worse than useless: it makes the caller wait for a
+    verdict that was available immediately, and the wait looks like work.
+    """
+    if _REPLACE_ATTEMPTS < 1:
+        raise ValueError(
+            "_REPLACE_ATTEMPTS is %r, so the replace would never run and the write would "
+            "report success having done nothing" % (_REPLACE_ATTEMPTS,))
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            os.replace(tmp_name, target)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS - 1 or not _can_clear(target):
+                raise
+            time.sleep(_REPLACE_PAUSE)
+
+
+def _can_clear(target):
+    """False for a refusal no waiting will fix, being a destination that is not writable,
+    which is a property of the file rather than of whoever is holding it open."""
+    return not os.path.exists(target) or os.access(target, os.W_OK)
+
+
+def read_text_tolerant(path, default=None):
+    """The file's text, waiting out a rename that is in flight over it.
+
+    The other half of the Windows behaviour _replace deals with: while a replace is in
+    flight, an unrelated reader's open fails with PermissionError too, and every residual
+    failure measured under concurrent appends came from this side rather than from the
+    write. The wait is the same short bounded one and a file that cannot be read at all
+    raises exactly as it did.
+
+    default is returned when the file does not exist, so a caller that treats a missing
+    file as empty does not have to test for that separately and then race its own test.
+    """
+    if _REPLACE_ATTEMPTS < 1:
+        raise ValueError(
+            "_REPLACE_ATTEMPTS is %r, so no read would be attempted" % (_REPLACE_ATTEMPTS,))
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            return path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            if default is None:
+                raise
+            return default
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS - 1 or not _can_clear(str(path)):
+                raise
+            time.sleep(_REPLACE_PAUSE)
+
+
+_KERNEL32 = None
+
+
+def _kernel32():
+    """The three kernel32 calls _pid_is_live needs, bound once and kept.
+
+    Building a WinDLL and binding argtypes is not free, and this sits in a retry loop.
+    """
+    global _KERNEL32
+    if _KERNEL32 is None:
+        import ctypes
+        loaded = ctypes.WinDLL("kernel32", use_last_error=True)
+        loaded.OpenProcess.restype = ctypes.c_void_p
+        loaded.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+        loaded.CloseHandle.argtypes = (ctypes.c_void_p,)
+        loaded.GetExitCodeProcess.argtypes = (ctypes.c_void_p,
+                                              ctypes.POINTER(ctypes.c_uint32))
+        _KERNEL32 = loaded
+    return _KERNEL32
+
+
+def _pid_is_live(pid):
+    """True when a process with this id is running, asking and never signalling.
+
+    os.kill(pid, 0) is the posix idiom for this and is a trap on Windows, where CPython
+    implements os.kill as OpenProcess plus TerminateProcess with the signal number as the
+    exit code, so the harmless sounding probe would kill the process it asked about.
+    Windows therefore goes through OpenProcess with PROCESS_QUERY_LIMITED_INFORMATION,
+    which only asks: a handle whose exit code still reads STILL_ACTIVE is running, a
+    handle that reports any other exit code belongs to a process that has already gone
+    but whose id something else is still holding open, and ERROR_INVALID_PARAMETER is the
+    answer for an id that is not there at all. Access denied means it is running under an
+    identity this one cannot open, which is still running. Anything unrecognized counts as
+    live, because breaking a lock on a guess is the one outcome worse than waiting.
+    """
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel32 = _kernel32()
+        handle = kernel32.OpenProcess(0x1000, 0, pid)
+        if not handle:
+            return ctypes.get_last_error() != 87
+        code = ctypes.c_uint32()
+        asked = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        kernel32.CloseHandle(handle)
+        return not asked or code.value == 259
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _lock_holder(lock):
+    """The process id written in a lock file, or None when there is not one to read.
+
+    None covers a lock file that has gone, one that cannot be read, and the moment
+    between a holder creating the file and writing its id into it. All three mean the
+    same thing to a waiter: nothing here says the holder is gone, so do not break it.
+    """
+    try:
+        with io.open(str(lock), "r", encoding="ascii", errors="replace") as handle:
+            first = handle.readline(32).strip()
+    except OSError:
+        return None
+    try:
+        return int(first)
+    except ValueError:
+        return None
+
+
+def _break_stale_lock(lock, holder):
+    """Delete a lock file whose holder is gone, and say whether it really went.
+
+    The id is read again first, so a lock that has already been released and retaken by
+    somebody else in the meantime is left alone. On Windows the delete is refused outright
+    while any process holds the descriptor open, which is the stronger half of the same
+    guard: a live holder cannot be broken by a waiter that misread it.
+    """
+    if _lock_holder(lock) != holder:
+        return False
+    try:
+        os.unlink(str(lock))
+    except OSError:
+        return False
+    return True
+
+
+@contextlib.contextmanager
+def locked(path):
+    """Hold an exclusive lock on one file for the length of a read, modify and write.
+
+    Every append here reads the whole file, adds one entry and writes the whole file back.
+    An atomic write makes each write all or nothing and does nothing at all about two
+    writers reading the same file and then each writing their own version of it: the
+    second write is a clean, complete, atomic replacement built on a read that went stale
+    while it was being used, and the entry the first writer added is gone with no
+    exception anywhere. Measured with four threads appending forty traps each to one
+    thread file, 52 of 160 entries landed, 18 raised and 90 vanished silently. That is the
+    exact failure this package refuses everywhere else, and it predates the replace retry
+    rather than being caused by it, though the retry roughly doubled the silent half by
+    converting refusals into successful writes over stale reads.
+
+    The lock is a file created beside the target with O_CREAT and O_EXCL, which is one
+    atomic operation on Windows as well as on posix, so exactly one caller holds it.
+    Waiting is bounded, and a caller that cannot take it raises rather than proceeding
+    without it, because proceeding without it is precisely the silent loss above. The
+    holder's process id goes into the file, and a waiter reads it back rather than
+    trusting the file's existence. A lock whose holder is no longer a running process is
+    broken and taken, because a hard kill otherwise leaves a file that no later writer can
+    get past: every append to that item then burned the whole budget and raised, measured
+    at 12.84 seconds after a taskkill of the holder, until a person deleted the file by
+    hand. The question is asked once per call and only after half a second of contention,
+    because contention that clears faster than that is a real writer ahead of you and the
+    probe costs more than the wait does. Breaking re-reads the id first, and warns when it
+    happens, naming the process that left the lock behind.
+
+    What this guards is a reader racing a writer on Windows rather than a second writer:
+    _Runs has exactly one writer, the desk session itself, and the concurrent-append
+    failure above was reproduced with threads rather than observed in the wild.
+    """
+    lock = path.with_name(path.name + ".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = None
+    ask_at = min(_LOCK_STALE_AFTER, _LOCK_ATTEMPTS // 2)
+    for attempt in range(_LOCK_ATTEMPTS):
+        try:
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            if attempt == ask_at:
+                holder = _lock_holder(lock)
+                if holder is not None and not _pid_is_live(holder):
+                    if _break_stale_lock(lock, holder):
+                        warnings.warn(
+                            "cleared a stale lock on %s: process %d wrote %s and is no "
+                            "longer running" % (path, holder, lock), stacklevel=3)
+                        continue
+            time.sleep(_LOCK_PAUSE)
+        except PermissionError:
+            # The same contention wearing a different errno. On Windows a name whose
+            # delete is still pending answers a create with ACCESS_DENIED rather than with
+            # "already exists", so the lock a holder has just released refuses the next
+            # taker for a moment. Measured once in three runs of 160 concurrent appends
+            # before this branch existed, as one raised append out of 160. A directory
+            # that genuinely cannot be written is a different thing and still raises at
+            # once rather than after the whole budget.
+            if not os.access(str(path.parent), os.W_OK):
+                raise
+            time.sleep(_LOCK_PAUSE)
+    if fd is None:
+        # Read the file once more rather than reporting what a waiter saw somewhere in the
+        # middle of the wait, so the message says what is true at the moment it gives up.
+        holder = _lock_holder(lock)
+        if holder is None:
+            reason = ("%s is there but carries no process id to check, so nothing here can "
+                      "say whether a writer is still running; delete it once no desk write "
+                      "is in flight" % (lock,))
+        elif _pid_is_live(holder):
+            reason = "process %d is still running and holding %s" % (holder, lock)
+        else:
+            reason = ("process %d that wrote %s is gone, but the file could not be cleared"
+                      % (holder, lock))
+        raise OSError("could not take the lock on %s within %.1f seconds; %s"
+                      % (path, _LOCK_ATTEMPTS * _LOCK_PAUSE, reason))
+    try:
+        os.write(fd, ("%d\n" % os.getpid()).encode("ascii"))
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        os.close(fd)
+        _remove(str(lock))
+
+
+def _blank_sections():
+    """The three sections, plus a None bucket for anything above the first heading.
+
+    None cannot collide with a heading, so the preamble rides along with the sections
+    everywhere instead of needing a second return value threaded through every caller.
+    """
+    sections = {heading: [] for heading in HEADINGS}
+    sections[None] = []
+    return sections
+
+
+def _parse_sections(text):
+    """Split a thread file into its three sections, the headings bounding any fence.
+
+    A heading at column zero closes whatever came before it, fence or no fence. Letting
+    a fence suppress a heading here reads well right up until a file carries an
+    unbalanced one, and then it is ruinous: the fence never closes, no later heading is
+    recognized, the traps and the blocked list are swallowed into the rulings body and
+    read back empty, and the next write emits a second copy of both headings, stranding
+    the original entries under headings the parser can no longer reach. Bounding the
+    fence at a heading makes that impossible, since no section can be swallowed by the
+    one before it.
+
+    Bounding is also why there is no fence state left in this function. It would be
+    dead rather than merely unused: a fence can only suppress a heading if it is still
+    open when that heading arrives, and a bounded fence never is, so tracking it here
+    could not change a single answer. The fence is still tracked in _split_entries and
+    _parse_rulings below, where it is load bearing and where no heading is in play.
+    Keeping a caller from putting a heading inside a fence is the write side's job
+    instead, and append_ruling and append_trap refuse a line break, so nothing they
+    write can begin a line at all, let alone begin one with a heading.
+
+    What that buys a hand-edited file is the property it needs most: the parser sees a
+    heading exactly where the person editing the file sees one, and nothing in the file
+    is dropped either way, because _render writes back every line it read.
+
+    That last claim used to be false above the first heading, where a title or a note
+    someone had put at the top of the file was read into nothing and vanished on the
+    next write. It now collects under the None key and is written back out first.
+    """
+    sections = _blank_sections()
+    current = None
+    for line in text.splitlines():
+        if line in HEADINGS:
+            current = line
+            continue
+        sections[current].append(line)
+    return sections
+
+
+def _split_entries(body):
+    """A section's raw lines, grouped back into the entries a blank line separates.
+
+    Reads past whatever blank-line padding the file happens to carry around each
+    entry, so it does not matter whether that padding came from _render below or from
+    a file edited by hand. Fence aware, because a blank line inside a ruling's input
+    block is part of that entry rather than the gap before the next one, and splitting
+    there would tear one entry into two. Where an unbalanced fence appears, the rest of
+    the section joins that one entry, which is accepted.
+
+    What is not accepted, and is why every entry is stripped of its trailing blank
+    lines: with the fence latched open, the blank line that _render had put between the
+    last entry and the next heading was swallowed into the entry, and _render then added
+    another, so the gap grew by one line on every single write and never stopped. Six
+    appends took it from one blank line to seven. Stripping makes a rewrite idempotent
+    no matter what state the fences are in, and it can never remove a wanted line,
+    because an entry that ends inside a balanced fence ends on the closing fence.
+    """
+    entries = []
+    current = []
+    in_fence = False
+
+    def flush():
+        while current and current[-1] == "":
+            current.pop()
+        if current:
+            entries.append(list(current))
+        del current[:]
+
+    for line in body:
+        if _is_fence(line):
+            in_fence = not in_fence
+        elif not in_fence and line == "":
+            flush()
+            continue
+        current.append(line)
+    flush()
+    return entries
+
+
+def _join_entries(entries):
+    body = []
+    for entry in entries:
+        if body:
+            body.append("")
+        body.extend(entry)
+    return body
+
+
+def _render(sections):
+    """Render every section, spacing entries as one blank line apart and one blank
+    line clear of the heading on either side, even for a section's first entry.
+
+    Every section is re-split into entries and rejoined here, not only the one this
+    call actually changed. A section carried over untouched still arrives as whatever
+    raw lines _parse_sections read off disk, boundary blanks included, and wrapping
+    those in another layer of spacing on every write is what doubled the blank lines
+    around a section nothing here even touched.
+
+    Anything the file carried above its first heading goes back on top, one blank line
+    clear of the first heading, so a hand-written title survives a write it had no part
+    in.
+    """
+    lines = []
+    preamble = _join_entries(_split_entries(sections[None]))
+    if preamble:
+        lines.extend(preamble)
+        lines.append("")
+    for heading in HEADINGS:
+        lines.append(heading)
+        body = _join_entries(_split_entries(sections[heading]))
+        if body:
+            lines.append("")
+            lines.extend(body)
+        lines.append("")
+    text = "\n".join(lines)
+    if not text.endswith("\n"):
+        text += "\n"
+    return text
+
+
+def _add_entry(sections, heading, entry_lines):
+    entries = _split_entries(sections[heading])
+    entries.append(list(entry_lines))
+    sections[heading] = _join_entries(entries)
+
+
+def _parse_status(body):
+    """The opened and closed dates a thread's preamble carries, or None for each.
+
+    The first line of each shape wins. A second Opened line is somebody's note rather
+    than a second opening, and answering with the later one would move a thread's age
+    every time the note was edited.
+    """
+    status = {"opened": None, "closed": None}
+    for line in body:
+        for field, pattern in (("opened", _OPENED_LINE), ("closed", _CLOSED_LINE)):
+            match = pattern.match(line)
+            if match and status[field] is None:
+                status[field] = match.group(1)
+    return status
+
+
+def _stamp(field, date):
+    """One status line, checked against the reader that will parse it on the way back."""
+    line = "%s %s" % (field.capitalize(), date)
+    return _reads_back_as("the thread's %s date" % field, [line], _parse_status,
+                          {"opened": date if field == "opened" else None,
+                           "closed": date if field == "closed" else None})
+
+
+def _load_sections(key):
+    """The thread's sections, stamped with today's date when the file is not there yet.
+
+    Seeding here rather than in one named creator is what makes the stamp unmissable:
+    append_ruling, append_trap and append_decision all create a thread the first time
+    they are called on a key, so a stamp written by open_thread alone would be absent on
+    every thread that was first written to rather than first opened, and list_threads
+    would age exactly those threads at nothing.
+    """
+    path = thread_path(key)
+    text = read_text_tolerant(path, default="")
+    if text:
+        return path, _parse_sections(text)
+    sections = _blank_sections()
+    sections[None] = _stamp("opened", dt.date.today().isoformat())
+    return path, sections
+
+
+def _parse_rulings(body):
+    rulings = []
+    current = None
+    in_fence = False
+    for line in body:
+        head = _RULING_HEAD.match(line)
+        if head:
+            current = {"text": head.group(1), "dated": head.group(2), "inputs": []}
+            rulings.append(current)
+            in_fence = False
+            continue
+        if _is_fence(line):
+            in_fence = not in_fence
+            continue
+        if in_fence and current is not None:
+            match = _INPUT_LINE.match(line)
+            if match:
+                current["inputs"].append({
+                    "name": match.group(1),
+                    "value": match.group(2),
+                    "measured": match.group(3),
+                })
+    return rulings
+
+
+def _parse_items(body):
+    items = []
+    for line in body:
+        match = _ITEM_LINE.match(line)
+        if match:
+            items.append(match.group(1))
+    return items
+
+
+def _parse_dated_items(body):
+    """The two queue sections, each entry as its text and the date it was recorded.
+
+    dated is None for a line written before this module dated its own entries, or for one
+    a person added by hand, and that None is a fact the screen has to keep rather than
+    round off. A blocked row printing a blank asked column reads as nobody having been
+    asked, which is a confident claim about the outside world made out of a missing
+    clause, and the difference between asked nine days ago and asked nobody yet is the
+    whole content of that row. So an undated line comes back with dated None and the
+    screen prints screen.UNDATED for it, leaving screen.NOT_ASKED for the case a caller
+    states outright.
+    """
+    items = []
+    for line in body:
+        head = _DATED_ITEM.match(line)
+        if head:
+            items.append({"text": head.group(1), "dated": head.group(2)})
+            continue
+        match = _ITEM_LINE.match(line)
+        if match:
+            items.append({"text": match.group(1), "dated": None})
+    return items
+
+
+def read_thread(key):
+    """Everything one thread holds, plus the closed date when it has been closed.
+
+    closed is a date rather than a flag so a reader can say when the thread ended
+    without opening the file, and None reads as open, which is what a thread is unless
+    it has been closed.
+    """
+    path = thread_path(key)
+    text = read_text_tolerant(path, default="")
+    if not text:
+        return {"rulings": [], "traps": [], "waiting": [], "blocked": [], "closed": None}
+    sections = _parse_sections(text)
+    return {
+        "rulings": _parse_rulings(sections[RULINGS]),
+        "traps": _parse_items(sections[TRAPS]),
+        "waiting": _parse_dated_items(sections[WAITING]),
+        "blocked": _parse_dated_items(sections[BLOCKED]),
+        "closed": _parse_status(sections[None])["closed"],
+    }
+
+
+def append_ruling(key, text, inputs=None):
+    """Record one ruling and the numbers it was made on.
+
+    inputs is a list of {"name", "value", "measured"} dicts, written one per line
+    inside a fenced block so the numbers read back exactly as measured rather than
+    being reformatted by whatever wrote them.
+
+    Raises ValueError, before the file is touched, for anything that would not read
+    back as it was written: a line break, an empty string or a non string in the text or
+    in any input field, an input missing a key or carrying one this module does not
+    store, a measured date that is not ISO, a name shaped like a fence, or any other
+    shape the reader cannot recover. The whole entry is handed to _parse_rulings, the
+    same function read_thread uses, and has to come back equal to what was asked for.
+    """
+    dated = dt.date.today().isoformat()
+    text = _one_line("a ruling's text", text)
+    entry_lines = ["- %s (dated %s)" % (text, dated)]
+    expected = []
+    for index, item in enumerate(inputs or []):
+        label = "input %d" % (index + 1)
+        try:
+            raw = [item[part] for part in _INPUT_KEYS]
+            extra = sorted(set(item) - set(_INPUT_KEYS))
+        except (KeyError, TypeError, AttributeError):
+            raise ValueError(
+                "%s must be a mapping carrying a name, a value and a measured date "
+                "(got %r)" % (label, item))
+        if extra:
+            raise ValueError(
+                "%s carries %s, which a ruling does not store, so it would be written "
+                "nowhere and read back as nothing; drop it or record it in the ruling's "
+                "text (got %r)" % (label, ", ".join(repr(key) for key in extra), item))
+        name, value, measured = [
+            _one_line("%s's %s" % (label, part), raw[position])
+            for position, part in enumerate(_INPUT_KEYS)]
+        expected.append({"name": name, "value": value, "measured": measured})
+        if index == 0:
+            entry_lines.append("  ```")
+        entry_lines.append("  %s = %s, measured %s" % (name, value, measured))
+    if expected:
+        entry_lines.append("  ```")
+    _reads_back_as("this ruling", entry_lines, _parse_rulings,
+                   [{"text": text, "dated": dated, "inputs": expected}])
+    with locked(thread_path(key)):
+        path, sections = _load_sections(key)
+        _add_entry(sections, RULINGS, entry_lines)
+        write_text_atomic(path, _render(sections))
+
+
+def append_trap(key, text):
+    """Record one trap, held to the same read-back rule a ruling is held to."""
+    _append_item(key, TRAPS, "a trap's text", "this trap", text)
+
+
+def append_decision(key, text):
+    """Record one decision this thread is waiting on the foreman for.
+
+    The other queue, and deliberately not the blocked one. This is a ruling that has
+    not been made yet, whose clock belongs to the person reading the screen, while the
+    blocked list is somebody outside the team who has to be chased. Once it is decided
+    it goes to append_ruling with the numbers it was decided on, and the line here is
+    deleted by hand, since nothing that reads this file can tell which ruling settled
+    which pending decision and guessing would clear the wrong row.
+
+    The entry dates itself the way a ruling does. An age is the only thing either queue
+    row carries beyond its text, and a decision with no date prints an age of unknown,
+    which is at least honest about what it does not know.
+    """
+    _append_dated_item(key, WAITING, "a decision's text", "this decision", text)
+
+
+def append_blocked(key, text):
+    """Record one thing somebody outside the team is holding up.
+
+    This section had no writer, which quietly contradicted the rule the rest of the
+    package keeps, that every write to a thread goes through this module. Rulings, traps
+    and decisions each had a function and the blocked list was left to a hand edit, so
+    the screen's whole OUTSIDE queue, and the blocked flag its header counts, had no
+    sanctioned path to be filled by. A section nothing can write is a section that is
+    always empty, and it reads as nobody holding anything up.
+
+    The entry dates itself, and here that matters more than it does for a decision. An
+    undated decision renders as an unknown age, which is honest; an undated blocked line
+    rendered as not asked, which is a confident positive claim about somebody outside the
+    team built out of a missing clause. The date is the whole content of the row, so this
+    writer records it rather than hoping the text carried it.
+    """
+    _append_dated_item(key, BLOCKED, "a blocked line's text", "this blocked line", text)
+
+
+def _append_item(key, heading, field_label, entry_label, text):
+    """One bullet under one heading, for the sections whose entries carry no date."""
+    text = _one_line(field_label, text)
+    lines = _reads_back_as(entry_label, ["- %s" % text], _parse_items, [text])
+    _commit_entry(key, heading, lines)
+
+
+def _append_dated_item(key, heading, field_label, entry_label, text):
+    """One bullet stamped with today, for the two queue sections whose rows carry an age.
+
+    Held to the same read-back rule as everything else here. A text that already ends in
+    a dated clause of its own is not refused: the pattern is greedy, the way the ruling
+    head is, so both clauses survive and the date the row ages from is still the one this
+    writer stamped rather than the one buried in the text.
+    """
+    text = _one_line(field_label, text)
+    dated = dt.date.today().isoformat()
+    lines = _reads_back_as(entry_label, ["- %s (dated %s)" % (text, dated)],
+                           _parse_dated_items, [{"text": text, "dated": dated}])
+    _commit_entry(key, heading, lines)
+
+
+def _commit_entry(key, heading, lines):
+    """Put one entry's lines under one heading and write the whole file back."""
+    with locked(thread_path(key)):
+        path, sections = _load_sections(key)
+        _add_entry(sections, heading, lines)
+        write_text_atomic(path, _render(sections))
+
+
+def append_screen(date, text):
+    """Append one screen's text to a day file, writing the dated heading first."""
+    path = day_path(date)
+    block = "```\n%s\n```\n" % text
+    with locked(path):
+        current = read_text_tolerant(path, default="") or (
+            "## %s\n" % date.isoformat())
+        updated = current.rstrip("\n") + "\n\n" + block
+        write_text_atomic(path, updated)
+
+
+def open_thread(key):
+    """Create the thread file if it is not there, and return the date the thread opened.
+
+    A thread that has only been dispatched has a prompt folder and no thread file,
+    because save_prompt writes the folder and nothing else creates the file until the
+    first ruling, trap or decision lands on it. That state broke two things at once:
+    list_threads could not see the thread at all, and adopt raised on the ordinary path
+    of a slug thread turning into a work item. Opening the thread is now a call the
+    caller makes when the thread opens, and it is idempotent, so calling it on a thread
+    that already exists returns the date it already carries rather than restamping it.
+    """
+    with locked(thread_path(key)):
+        path, sections = _load_sections(key)
+        if not path.exists():
+            write_text_atomic(path, _render(sections))
+        return _parse_status(sections[None])["opened"]
+
+
+def close_thread(key):
+    """Mark one thread closed, and return the date it closed on.
+
+    Idempotent: a thread already carrying a closed date keeps that date and the file is
+    not rewritten, so closing twice cannot move the date or add a second line. A thread
+    with no file is refused rather than created and immediately closed, which would
+    write a thread nobody ever opened.
+    """
+    with locked(thread_path(key)):
+        path = thread_path(key)
+        text = read_text_tolerant(path, default="")
+        if not text:
+            raise ValueError(
+                "no thread file for %r to close; a thread is opened before it is closed "
+                "and closing one that was never opened would write a thread that never "
+                "existed" % (key,))
+        sections = _parse_sections(text)
+        already = _parse_status(sections[None])["closed"]
+        if already:
+            return already
+        closed = dt.date.today().isoformat()
+        _add_entry(sections, None, _stamp("closed", closed))
+        write_text_atomic(path, _render(sections))
+        return closed
+
+
+def list_threads():
+    """Every thread in the store, with the date it opened and the date it closed.
+
+    This is how a screen enumerates. Nothing else knows what threads exist: a run
+    record is per work item and dies with the run, and the prompt folders only cover
+    threads that have been dispatched, so a thread opened this morning and not yet sent
+    anywhere would be invisible without this.
+
+    opened is None for a thread file written by hand rather than through this module,
+    since there is no stamp in it to read and the filesystem's own dates are the time of
+    the last atomic replace rather than of the first write. Age it as unknown; do not
+    read a None as today.
+
+    A missing directory holds no threads, which is the ordinary state before the first
+    thread is opened. A file whose name is not a legal thread key is not one of ours and
+    is skipped, since read_thread could not address it under that name anyway.
+    """
+    folder = REPO / "_Runs" / "threads"
+    if not folder.is_dir():
+        return []
+    found = []
+    for path in sorted(folder.glob("*.md")):
+        key = path.stem
+        if not _KEY.fullmatch(key) or key.split(".")[0] in _RESERVED:
+            continue
+        status = _parse_status(_parse_sections(read_text_tolerant(path, default=""))[None])
+        found.append({"key": key, "opened": status["opened"], "closed": status["closed"]})
+    return found
+
+
+def adopt(slug, item):
+    """Move a slug's thread onto the item number it turned out to be, in place.
+
+    Raises if the item already has its own thread file or its own prompt folder, since
+    silently merging two threads would either lose one side's rulings or interleave them
+    under headings that no longer say which entry came from which file.
+
+    The prompt folder moves with the file. Leaving it behind cost the adopted thread
+    both halves of what the desk reads off it: its age, which comes off the thread file
+    but whose dispatch history does not, and its declared file set, which the wave plan
+    rebuilds by reading the newest prompt in that folder and would have found empty. A
+    thread with no prompt folder has simply never been dispatched, which is ordinary.
+
+    The file is written first and the folder moved second, so a folder that cannot be
+    moved takes the new thread file back out with it and leaves the slug exactly as it
+    was, rather than leaving one half of the thread under each name.
+    """
+    slug_path = thread_path(slug)
+    item_path = thread_path(item)
+    slug_folder = prompt_folder(slug)
+    item_folder = prompt_folder(item)
+    if item_path.exists():
+        raise ValueError("a thread already exists for %r; adopt will not overwrite it"
+                          % (item,))
+    if item_folder.exists():
+        raise ValueError(
+            "%r already has a prompt folder at %s; adopt will not merge two threads' "
+            "dispatched prompts" % (item, item_folder))
+    if not slug_path.exists():
+        raise ValueError("no thread file for slug %r to adopt" % (slug,))
+    write_text_atomic(item_path, read_text_tolerant(slug_path))
+    if slug_folder.is_dir():
+        try:
+            os.replace(str(slug_folder), str(item_folder))
+        except OSError:
+            _remove(str(item_path))
+            raise
+    slug_path.unlink()
