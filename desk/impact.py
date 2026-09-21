@@ -104,9 +104,15 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-# The repo root, three levels up from _Tooling/desk/impact.py, and the offline script
-# under it. Module level so a test can rebind either without a second knob.
-REPO = Path(__file__).resolve().parent.parent.parent
+import threads
+
+# The repo root and the offline script under it. Module level so a test can rebind
+# either without a second knob. The root comes from threads.find_repo_root, which reads
+# the .git marker, because counting parents from this file was right only while the
+# package sat exactly three levels down and produced a plausible wrong path anywhere
+# else. This constant stays separate from threads.REPO on purpose: rebinding one must
+# never move the other.
+REPO = threads.find_repo_root(__file__)
 SCRIPT = REPO / "_SqlCatalog" / "_scripts" / "Find-ImpactedObjects.ps1"
 
 # The catalog itself, one directory per instance, read here only to answer which schemas

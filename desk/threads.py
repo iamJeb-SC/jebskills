@@ -90,7 +90,46 @@ import time
 import warnings
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent.parent
+# How far above the package a .git may sit and still be read as this package's own
+# checkout. Three covers both layouts in use, <repo>/desk and <repo>/_Tooling/desk, with
+# one level of slack. Anything deeper is a copy that wandered, not a layout.
+NEAR = 3
+
+
+def find_repo_root(start=None):
+    """The checkout this package sits in, found by the .git marker close above it.
+
+    Counting a fixed three parents was the old behaviour and it is right only at the one
+    depth. This repository puts the package at <repo>/_Tooling/desk; the standalone
+    mirror puts it at <repo>/desk, and there the count reaches past the root entirely.
+    A path still comes back either way, just the wrong one, and the module then creates
+    _Runs inside it without complaining.
+
+    An unbounded upward search is not the answer either, and this was measured: from
+    _Tooling/scratch/x/y/desk the first .git found is this checkout's, so a stray copy
+    resolves to the real root and writes into the tracked thread store. The count wrote
+    junk nobody reads; an unbounded search writes into live data.
+
+    So the search is bounded to the layouts that exist. A marker within NEAR levels is
+    the root. A marker only further up means the package is sitting somewhere inside a
+    checkout it does not belong to, which is the case that does damage, so it raises.
+    No marker anywhere means there is nothing to check against and the old count stands.
+    """
+    here = Path(start).resolve() if start else Path(__file__).resolve()
+    parents = list(here.parents)
+    for parent in parents[:NEAR]:
+        if (parent / ".git").exists():
+            return parent
+    for parent in parents[NEAR:]:
+        if (parent / ".git").exists():
+            raise RuntimeError(
+                "the desk is at %s, %d levels inside the checkout rooted at %s; move it "
+                "to <repo>/desk or <repo>/_Tooling/desk, or rebind threads.REPO before "
+                "use" % (here.parent, parents.index(parent), parent))
+    return here.parent.parent.parent
+
+
+REPO = find_repo_root()
 
 RULINGS = "## Rulings"
 TRAPS = "## Traps"

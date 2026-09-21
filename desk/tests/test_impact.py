@@ -99,9 +99,25 @@ _SCHEMAS = {"purchaseevent": {"cust"}, "premiumfct": {"dbo"},
 
 
 @pytest.fixture(autouse=True)
-def _catalog(monkeypatch):
+def _catalog(monkeypatch, tmp_path):
+    """Nothing in this suite may read a path outside the temp tree.
+
+    It used to. The subprocess seam was stubbed, so the suite read as isolated, but
+    impact.SCRIPT and impact.CATALOG resolve off the module location and the tests
+    then reached the real Find-ImpactedObjects.ps1 and the real catalog CSVs on
+    disk. Copying the package one directory across made twenty four of them fail,
+    which is the only reason it surfaced: a suite that passes for a reason nobody
+    stated keeps passing until the reason quietly stops holding.
+    """
     monkeypatch.setattr(impact, "_catalog_schemas",
                         lambda target: {k: set(v) for k, v in _SCHEMAS.items()})
+    script = tmp_path / "Find-ImpactedObjects.ps1"
+    script.write_text("# stub. Never executed: _shell is stubbed in every test that "
+                      "gets this far, so only its existence is read.", encoding="utf-8")
+    monkeypatch.setattr(impact, "SCRIPT", script)
+    catalog = tmp_path / "_SqlCatalog"
+    catalog.mkdir()
+    monkeypatch.setattr(impact, "CATALOG", catalog)
 
 
 # -- the three the brief specifies -----------------------------------------------------

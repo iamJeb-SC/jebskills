@@ -1,6 +1,6 @@
 # /desk
 
-A foreman. It plans work, hands you prompts to paste into fresh terminals, checks what comes back against data, and prints what actually changed. **It never builds anything itself.**
+A foreman. It plans work, saves a prompt per run and hands you the one launch line that starts it in a fresh terminal, checks what comes back against data, and prints what actually changed. **It never builds anything itself.**
 
 `/work` builds one item in its own worktree. `/desk` decides what to build, in what order, and whether what came back is true.
 
@@ -20,7 +20,7 @@ Plus `/desk done 94391` to release a hands-on item by name.
 
 **Two screens.** An open screen in the morning and a close screen at the end. Sections: overnight alerts, threads, leaks, your hands, decisions, outside, and on the close also changes, ADO state moves and undocketed findings. Every row carries a marker: `+` new, `!` changed, `-` gone, blank unchanged.
 
-**Dispatch.** It writes the prompt, saves it to disk, and prints two blocks: a launch line and the prompt. You open a terminal, paste the launch line, paste the prompt. It picks the model and effort itself and puts them in the launch line, so you never run `/rename` and never choose a tier.
+**Dispatch.** It writes the prompt, saves it to disk, and prints one launch line carrying `/work`, the thread key and a pointer to the saved prompt. You open a terminal and paste that line; the session starts in `/work` and reads its brief off disk. Pasting the brief itself does not work, because a long paste collapses to a placeholder and the input box will not run a command from one. It picks the model and effort itself and puts them in the launch line, so you never run `/rename` and never choose a tier.
 
 **Three blocks in every brief, generated not remembered.** The house constraints (no unbounded scans on prddb09, Salesforce read-only, scratchpad rules), the file ownership set, and the thread's trap register.
 
@@ -37,7 +37,7 @@ Plus `/desk done 94391` to release a hands-on item by name.
 - It does not build, deploy, publish, or edit anything outside `_Runs/`. A one-line fix to a BRD goes to a worker.
 - It does not read diffs, SQL files, PBIP, or BRDs with its own eyes. Everything else comes from a subagent.
 - It does not poll. It learns a run finished when you open, close, or type `check`.
-- It does not dispatch the `/work` sessions for you. You paste them.
+- It does not dispatch the `/work` sessions for you. You paste the launch line.
 - It does not reopen a closed thread. Delete the `Closed` line by hand.
 
 ## Where things live

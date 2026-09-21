@@ -2,15 +2,17 @@
 
 This code was copied out of my Power BI repository without being made generic. That was a deliberate choice. It took thirteen tasks and seventeen review rounds to get right, and a rewrite for portability would be a second version nobody has reviewed. So what follows is the honest list instead: every place the code assumes my machine, my repository and my employer, what it costs you, and whether you have to fix it before anything runs.
 
-Read it in order. The first three sections are hard stops. Everything after them degrades rather than fails, and the desk still opens a screen without any of it.
+Read it in order. The first two sections were hard stops and are now handled in the code, so a fresh clone runs its tests and opens a screen without any edit. Read them anyway, because both carry limits worth knowing before you move the package or point it at a real run store. Everything after them degrades rather than fails.
 
-## What the layout change already cost
+## What the layout change cost, and what it costs now
 
-In the repository this came from, the package sat at `_Tooling/desk`, two levels under the checkout root. Here it sits at `desk/`, one level under. Three modules compute the repository root as three directories above their own file, so in this repository that expression resolves to the parent of the checkout rather than the checkout itself.
+In the repository this came from, the package sat at `_Tooling/desk`, two levels under the checkout root. Here it sits at `desk/`, one level under. The modules used to compute the repository root as three directories above their own file, so in this repository that expression resolved to the parent of the checkout rather than the checkout itself, and the desk wrote `_Runs/` outside the clone with no warning.
 
-The three are `threads.REPO` at `threads.py` line 93, `impact.REPO` at `impact.py` line 109, and `store._WORK_DIR` at `store.py` line 49. `seen.REPO` at `seen.py` line 60 is `None` by design and falls through to `threads.repo_root()`, so it moves with `threads.REPO` and needs nothing of its own.
+That is fixed. `threads.find_repo_root` looks for a `.git` marker within `threads.NEAR` levels above the package and returns the directory holding it, which covers both `<repo>/desk` and `<repo>/_Tooling/desk`. `threads.REPO` and `impact.REPO` both come from it, computed independently so that rebinding one never moves the other. `store._WORK_DIR` at `store.py` line 49 still counts two levels and still needs `work/` to sit beside `desk/`, which it does here. `seen.REPO` at `seen.py` line 60 is `None` by design and falls through to `threads.repo_root()`, so it moves with `threads.REPO` and needs nothing of its own.
 
-The consequence is concrete. Left alone, the desk writes `_Runs/` one directory above this repository, so every thread file, every day file and the cut point land outside the checkout you cloned. Nothing warns you. The fix is one line at startup rather than an edit to the modules, and every module was written to accept exactly this:
+The search is bounded on purpose. An unbounded walk upward was measured and was worse than the old count: a copy of the package left a few directories deep inside a real checkout found that checkout's `.git` and wrote into its live thread store, where the old count had written junk nobody read. So a marker found further up than `NEAR` raises a `RuntimeError` naming the package location and the checkout it landed inside, and a marker found nowhere at all falls back to the old three-level count. Put the package at the root of its own checkout and none of this applies.
+
+You can still override the root yourself, and every module was written to accept exactly this:
 
 ```python
 import threads, seen, impact
@@ -37,7 +39,9 @@ Without it, `import store` raises `ModuleNotFoundError: No module named 'run_rec
 
 Everything else in the desk keeps working. `threads`, `seen`, `screen`, `dispatch` and `impact` do not import `store` and never touch it.
 
-Required if you want the leaks and hands sections and item lookup. If you have no equivalent run store, the shortest honest path is to write a `run_record.py` of your own next to the desk directory exposing `RUNS_DIR`, `FINISHED_DIR`, `STALE_HOURS`, `stale()`, `add_hands()` and `release_hands()`, and let the import find it. `store.py` reads nothing else from it. Be aware that the provenance check on line 61 compares against `Path(__file__).parent.parent / "work"`, so your file has to sit at that path or you have to rebind `store._WORK_DIR` before importing.
+A stand-in now ships at `work/run_record.py`, which is why the suite collects and why `import store` succeeds in a clone of this repository. It is deliberately thin. `store.py` binds `RUNS_DIR`, `FINISHED_DIR` and `STALE_HOURS` at import and calls nothing, so those three constants are all it needs, and with no real store on disk the leaks and hands sections read empty rather than failing. `SKILL.md` is the second reader and it does call functions, `add_hands`, `release_hands`, `record_files` and `touch`, so the stand-in defines those four to raise `NotImplementedError` naming the missing skill. A silent no-op there would tell the desk a hand-back was recorded when nothing recorded it.
+
+Replace the stand-in with the real module if you have `/work`, or point `RECORD_DIR` in it at whatever run store you do have. The provenance check on `store.py` line 61 compares against `Path(__file__).parent.parent / "work"`, so a replacement has to sit at that same path or you have to rebind `store._WORK_DIR` before importing.
 
 The skill text also mentions `WORK_STATE_REAL=1`, an environment variable that arms record writes. Reads need nothing. Anything that writes a run record needs it set, and that is a guard belonging to `/work` rather than to the desk.
 

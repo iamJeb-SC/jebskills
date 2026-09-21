@@ -2,7 +2,7 @@
 
 ## What this is
 
-`/desk` is a foreman. It plans work, hands out prompts I paste into fresh sessions, checks what comes back against data, and tells me at close what actually changed. It never builds. It holds one chat session for a whole day so I can also use it for high level questions, which makes its own context the scarce resource, and most rules below exist to protect it.
+`/desk` is a foreman. It plans work, saves a prompt per run and hands out the launch line I paste into a fresh session, checks what comes back against data, and tells me at close what actually changed. It never builds. It holds one chat session for a whole day so I can also use it for high level questions, which makes its own context the scarce resource, and most rules below exist to protect it.
 
 `/orchestrate` is a separate thing for later, taking one epic and owning it for weeks. The desk is my day. The seed for both is `Analytics Team/Repeat Purchase Measurement & Customer Value Reporting/docs/Epic-94244-Orchestration.md`, which I wrote by hand and which this is meant to replace with something repeatable.
 
@@ -122,7 +122,7 @@ All three are `cust` schema objects and that schema belongs to one epic. On a da
 
 ## Dispatch
 
-The desk writes a prompt, saves it under the thread, and prints two blocks. The first is the launch line for a fresh terminal, the second is the prompt to paste once it is up.
+The desk writes a prompt, saves it under the thread, and prints one launch line for a fresh terminal. The line carries `/work`, the thread key, the saved file and the line its block starts on, so the session comes up inside `/work` and reads the brief itself. Measured on 2026-09-19 and 09-20: a brief pasted as a block fired 0 of 2, because a long paste collapses to a placeholder the input box will not run a command from, while the launch line fired 9 of 9 including a 136,841 character thread file.
 
 ```
 claude -n "94266_9-9_latency bases"
@@ -131,8 +131,10 @@ claude -n "94266_9-9_latency bases"
 The launch line also carries the model and the effort, so the tier is a decision the desk makes from the brief it just wrote rather than one I make at the terminal. Both flags were verified on 2026-09-09: `--model` takes an alias, and `--effort` takes one of low, medium, high, xhigh or max.
 
 ```
-claude -n "94266_9-9_latency bases" --model opus --effort high
+claude -n "94266_9-9_latency bases" --model opus --effort high "/work 94266 brief: the block headed ## Dispatched 13:41, starting at line 101, in C:/Git/PowerBI/_Runs/threads/94266/2026-09-09.md. Read that block whole from that line and run it as the task."
 ```
+
+The line number is part of the pointer because the heading alone was not enough. Measured on 2026-09-20 against a thread file holding three 42,000 character waves, a session that read from the top got 55 of 149 lines back, capped with no error and no truncation notice, and those lines were the first wave rather than the one the line named.
 
 The rule is deliberately asymmetric. The default is Opus at high effort, and dropping below it needs a positive reason rather than an absence of one, being that the brief names every file, every interface and every number and the run is transcription plus testing. Anything that judges a verdict, measures something, reconciles two figures that disagree, deploys, or moves a number I have published stays at the ceiling. A falsifier attacking a published number goes to xhigh. The cheaper tier is not the saving it looks like, because a weaker model takes two to three times the turns on multi step work, so it often costs more in both context and wall clock while also being the one that misses something. A missed defect costs a whole rework cycle, and that asymmetry is the whole argument.
 

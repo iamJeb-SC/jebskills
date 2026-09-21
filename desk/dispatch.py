@@ -1,9 +1,9 @@
-r"""The dispatch half of the desk: the two blocks it prints, and the check that stops
-two runs colliding on one file.
+r"""The dispatch half of the desk: the brief it saves, the launch line it prints, and the
+check that stops two runs colliding on one file.
 
 Nothing here runs anything. The desk writes a prompt, saves it under the thread, and
-prints a launch line and the prompt itself for a person to paste into a fresh terminal
-by hand. So this module assembles text and writes exactly one file, and there is no
+prints one launch line naming that saved prompt for a person to paste into a fresh
+terminal by hand. So this module assembles text and writes exactly one file, and there is no
 subprocess anywhere in it. A call that looks like it needs one belongs somewhere else.
 
 The tier rule is asymmetric on purpose and the asymmetry is the whole argument. The
@@ -20,6 +20,19 @@ Both flags were verified against the installed CLI on 2026-09-09, version 2.1.26
 --model takes an alias, --effort takes one of low, medium, high, xhigh or max, and -n
 sets the session display name at startup with no way to set it from inside a running
 session, which is why the name rides the launch line rather than being typed later.
+
+The launch line also carries the /work invocation, with a pointer to the saved brief, so
+Jon pastes one line and nothing else. That route was measured on 2026-09-19 against
+version 2.1.278 with throwaway sessions driven through a pseudo console. A brief pasted
+as one block never fires /work, 0 of 2, because the input box collapses a long paste to
+a "[Pasted text #1 +N lines]" placeholder and refuses to run a command when the
+placeholder does not start with a slash, even though the text behind it does. /work on
+the launch line followed by a pasted brief fired 3 of 3 but the brief never arrived,
+since the session was already busy. The whole brief as the launch argument fired at
+10,000 characters and failed to start at 42,566 with "The filename or extension is too
+long", which is the Windows command line limit. /work on the launch line naming the
+saved file fired 3 of 3, a 42,566 character brief among them, and each session read the
+file as its first act.
 
 Three blocks go into every brief and this module writes all three, so an author cannot
 forget one: the house constraints, the file ownership set, and the thread's trap
@@ -39,6 +52,7 @@ where all of this package's file writing lives.
 
 import datetime as dt
 import re
+from pathlib import Path
 
 import threads
 
@@ -62,9 +76,10 @@ _LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85" + chr(0x2028) + chr(0x2029)
 # -n argument early and the rest of the title becomes further arguments; a dollar sign
 # or a backtick is read as an expansion by PowerShell or by bash, so the session comes
 # up under a name nobody typed and the desk's own thread lookup then misses it. A
-# backslash escapes the closing quote on a posix shell. None of them belong in a title
-# that is a few words of English.
-_UNSAFE_IN_A_NAME = '"$`\\'
+# backslash escapes the closing quote on a posix shell, and an exclamation mark is
+# history expansion in an interactive bash, which is what Jon pastes into. None of them
+# belong in a title that is a few words of English.
+_UNSAFE_IN_A_NAME = '"$`\\!'
 
 # The two strings the wave plan reads back out of a saved prompt, and the reason both
 # are constants rather than sentences written where they are emitted. Nothing stores the
@@ -121,6 +136,15 @@ HOUSE = (
     "short label you pick before you start and keep for the whole run. Two sessions "
     "have already collided over a shared root and one overwrote the other's query "
     "file.\n"
+    "\n"
+    "Ask every command for the narrowest output that answers your question. A tool "
+    "result stays in your context for every turn that follows it, so a full JSON dump "
+    "you skim once is paid for many times over. Project with az --query rather than "
+    "taking -o json whole, name the columns in a SOQL select rather than dumping rows, "
+    "read a file with a line range rather than end to end, and pipe a long output "
+    "through a filter before you look at it. This is about the size of what comes "
+    "back, never about asking a narrower question: if the answer needs the whole "
+    "thing, take the whole thing.\n"
     "\n"
     "A parse only pre-check is not a dry run. A statement that parses can still be the "
     "wrong statement against the wrong rows, so never report something as verified "
@@ -341,23 +365,71 @@ def _tier(mechanical, deploys, published):
     return MECHANICAL
 
 
-def launch_line(item, date, title, mechanical=None, deploys=False, published=False):
-    """The line pasted into a fresh terminal to start one run.
+def _heading(at):
+    """The DISPATCHED heading one saved prompt sits under, stamped to the minute."""
+    if not isinstance(at, dt.datetime):
+        raise ValueError(
+            "a dispatch time must be a datetime.datetime; %r carries no hour and minute "
+            "for the heading the launch line points at" % (at,))
+    return "%s %s" % (DISPATCHED, at.strftime("%H:%M"))
+
+
+def launch_line(item, date, title, mechanical=None, deploys=False, published=False, *,
+                brief, at):
+    """The one line pasted into a fresh terminal to start one run, /work included.
 
     The name is <item>_<M-D>_<title>, and with no work item the item part drops and the
     title runs longer. item is None when no item exists yet; an empty string is refused
     instead, because that is a variable that came back empty rather than a decision, and
     it would print a name with a leading underscore that reads as a missing number.
+
+    brief is the file save_prompt returned and at is the time it was given, so the line
+    names the one block the session has to read. Both are required: a launch line with
+    no /work on it starts an ordinary session, which writes no run record and edits the
+    main checkout. The file has to exist and hold that heading exactly once before the
+    line is printed, because a pointer to nothing starts /work with no brief at all.
+
+    The line also carries the heading's line number, because naming the heading alone is
+    not enough on a busy thread. Measured on 2026-09-20 against a file holding three
+    42,000 character waves: the session read the file from the top, the read came back
+    capped at 55 of 149 lines with no error and no truncation notice, and what it held
+    was the first wave rather than the one the line named. That session noticed and went
+    looking, but nothing made it do so, and one that stopped at the first read would have
+    run the wrong brief believing it had the right one.
     """
     date = _a_date("a launch date", date)
     title = _safe_in_a_name("a launch title", _one_line("a launch title", title))
+    heading = _heading(at)
     parts = []
+    invoke = "/work"
     if item is not None:
-        parts.append(_safe_in_a_name("a work item", _one_line("a work item", item)))
+        item = _safe_in_a_name("a work item", _one_line("a work item", item))
+        parts.append(item)
+        invoke = "/work %s" % item
     parts.append("%d-%d" % (date.month, date.day))
     parts.append(title)
-    return 'claude -n "%s" %s' % (
-        "_".join(parts), _tier(mechanical, deploys, published))
+
+    path = threads.Path(brief) if not isinstance(brief, threads.Path) else brief
+    if not path.is_absolute():
+        raise ValueError(
+            "brief must be the absolute path save_prompt returned; %r resolves against "
+            "whatever directory the new session starts in" % (str(brief),))
+    text = threads.read_text_tolerant(path, default=None) if path.is_file() else None
+    if text is None:
+        raise ValueError("brief %s does not exist, so the session would start /work with "
+                         "nothing to read; save the prompt first" % path)
+    at_lines = [number for number, line in enumerate(text.splitlines(), 1)
+                if line.rstrip() == heading]
+    if len(at_lines) != 1:
+        raise ValueError(
+            "%s holds %d blocks headed %r, and the launch line has to name exactly one"
+            % (path, len(at_lines), heading))
+    pointer = _safe_in_a_name("a brief path", _one_line("a brief path", path.as_posix()))
+    ask = ("%s brief: the block headed %s, starting at line %d, in %s. Read that block "
+           "whole from that line and run it as the task."
+           % (invoke, heading, at_lines[0], pointer))
+    return 'claude -n "%s" %s "%s"' % (
+        "_".join(parts), _tier(mechanical, deploys, published), ask)
 
 
 def assemble(item, task_text, owned, forbidden, traps):
@@ -367,6 +439,13 @@ def assemble(item, task_text, owned, forbidden, traps):
     TypeError rather than a brief that is quietly missing a block. An empty list is
     allowed and says so in the text, because a brief that silently omits its ownership
     section reads as though the run may touch anything.
+
+    The brief opens with its # Dispatch heading and carries no /work line. /work rides
+    the launch line instead, which names the saved file for the session to read, because
+    a /work line at the top of a pasted block was measured never to fire: the input box
+    collapses a long paste to a placeholder and will not run a command from it. A /work
+    line left in the brief would also be the first thing anybody copied back out of the
+    saved file, which invites that same paste again.
     """
     task_text = _one_line("the task text", task_text)
     owned = _file_list("the owned file set", owned)
@@ -457,7 +536,7 @@ def check_conflict(owned, live_threads):
         "it does not overlap" % "; ".join(collisions))
 
 
-def save_prompt(key, date, text):
+def save_prompt(key, date, text, at=None):
     """Write one dispatched prompt under the thread and return the file it landed in.
 
     What was dispatched belongs on disk rather than only in terminal scrollback, since
@@ -470,8 +549,14 @@ def save_prompt(key, date, text):
     earlier run is still working from. The prompt goes inside a fence measured against
     its own content, so a brief that carries fenced blocks is held whole rather than
     ending the wrapper at its first inner fence.
+
+    at is the time the block is headed with, and the same value goes to launch_line so
+    the line can name this block and no other. It defaults to now. Two dispatches on one
+    thread inside the same minute are refused rather than written under one heading,
+    because the launch line could not then say which of the two to read.
     """
     date = _a_date("a dispatch date", date)
+    heading = _heading(dt.datetime.now() if at is None else at)
     if not isinstance(text, str) or not text.strip():
         raise ValueError(
             "a saved prompt must be a non empty string; %r would write a record of a "
@@ -481,10 +566,14 @@ def save_prompt(key, date, text):
     folder = threads.thread_path(key).with_suffix("")
     day = "%04d-%02d-%02d" % (date.year, date.month, date.day)
     path = folder / (day + ".md")
-    block = "%s %s\n\n%s\n" % (
-        DISPATCHED, dt.datetime.now().strftime("%H:%M"), _fenced(text))
+    block = "%s\n\n%s\n" % (heading, _fenced(text))
     with threads.locked(path):
         current = threads.read_text_tolerant(path, default="") or (
             "# Prompts dispatched on %s\n" % day)
+        if any(line.rstrip() == heading for line in current.splitlines()):
+            raise ValueError(
+                "%s already holds a block headed %r, so a launch line naming that "
+                "heading could start either brief; wait for the next minute and save "
+                "again" % (path, heading))
         threads.write_text_atomic(path, current.rstrip("\n") + "\n\n" + block)
     return path

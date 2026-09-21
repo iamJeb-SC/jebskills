@@ -6,29 +6,49 @@ import dispatch
 import threads
 
 
-def test_launch_line_naming():
+AT = dt.datetime(2026, 9, 9, 13, 41)
+
+
+@pytest.fixture
+def launch(tmp_path, monkeypatch):
+    """launch_line with a real saved brief behind it, since the line has to point at one."""
+    monkeypatch.setattr(threads, "REPO", tmp_path)
+    path = dispatch.save_prompt("94266", dt.date(2026, 9, 9), "Build both bases.", at=AT)
+
+    def line(*args, **kwargs):
+        return dispatch.launch_line(*args, brief=path, at=AT, **kwargs)
+    line.path = path
+    return line
+
+
+def test_launch_line_naming(launch):
     d = dt.date(2026, 9, 9)
-    assert dispatch.launch_line("94266", d, "latency bases") == \
-        'claude -n "94266_9-9_latency bases" --model opus --effort high'
+    assert launch("94266", d, "latency bases") == (
+        'claude -n "94266_9-9_latency bases" --model opus --effort high '
+        '"/work 94266 brief: the block headed ## Dispatched 13:41, starting at line 3, '
+        'in %s. Read that block whole from that line and run it as the task."'
+        % launch.path.as_posix())
 
 
-def test_launch_line_drops_the_item_when_there_is_none():
+def test_launch_line_drops_the_item_when_there_is_none(launch):
     d = dt.date(2026, 9, 9)
-    assert dispatch.launch_line(None, d, "scone alerting rules") == \
-        'claude -n "9-9_scone alerting rules" --model opus --effort high'
+    assert launch(None, d, "scone alerting rules") == (
+        'claude -n "9-9_scone alerting rules" --model opus --effort high '
+        '"/work brief: the block headed ## Dispatched 13:41, starting at line 3, in %s. '
+        'Read that block whole from that line and run it as the task."'
+        % launch.path.as_posix())
 
 
-def test_tier_defaults_to_the_ceiling_without_an_explicit_reason():
+def test_tier_defaults_to_the_ceiling_without_an_explicit_reason(launch):
     d = dt.date(2026, 9, 9)
-    assert "--model opus --effort high" in dispatch.launch_line("1", d, "x")
-    assert "--model sonnet" in dispatch.launch_line(
+    assert "--model opus --effort high" in launch("1", d, "x")
+    assert "--model sonnet" in launch(
         "1", d, "x", mechanical="brief names every file, interface and number")
 
 
-def test_a_run_that_deploys_cannot_be_dropped_below_the_ceiling():
+def test_a_run_that_deploys_cannot_be_dropped_below_the_ceiling(launch):
     d = dt.date(2026, 9, 9)
-    line = dispatch.launch_line("1", d, "x", deploys=True,
-                                mechanical="looks simple")
+    line = launch("1", d, "x", deploys=True, mechanical="looks simple")
     assert "--model opus" in line
 
 
@@ -55,57 +75,63 @@ def test_conflicting_file_ownership_refuses_dispatch():
 # lost gets its own test rather than being read off the two above.
 
 @pytest.mark.parametrize("reason", ["", "   ", "\t"])
-def test_an_empty_mechanical_reason_is_not_a_stated_reason(reason):
+def test_an_empty_mechanical_reason_is_not_a_stated_reason(reason, launch):
     """An absence of a reason is not a reason, and a blank string is an absence."""
-    line = dispatch.launch_line("1", dt.date(2026, 9, 9), "x", mechanical=reason)
+    line = launch("1", dt.date(2026, 9, 9), "x", mechanical=reason)
     assert "--model opus --effort high" in line
 
 
-def test_mechanical_is_a_reason_and_never_a_boolean():
+def test_mechanical_is_a_reason_and_never_a_boolean(launch):
     """mechanical=True carries no reason, and truthiness would drop the tier anyway."""
     with pytest.raises(ValueError):
-        dispatch.launch_line("1", dt.date(2026, 9, 9), "x", mechanical=True)
+        launch("1", dt.date(2026, 9, 9), "x", mechanical=True)
 
 
-def test_a_published_number_holds_the_ceiling_against_a_real_reason():
-    line = dispatch.launch_line(
+def test_a_published_number_holds_the_ceiling_against_a_real_reason(launch):
+    line = launch(
         "94266", dt.date(2026, 9, 9), "restate repeat rate", published=True,
         mechanical="the brief names every file, interface and number")
     assert "--model opus --effort high" in line
 
 
-def test_the_ceiling_is_held_when_both_overrides_are_set():
-    line = dispatch.launch_line(
+def test_the_ceiling_is_held_when_both_overrides_are_set(launch):
+    line = launch(
         "94266", dt.date(2026, 9, 9), "cutover", deploys=True, published=True,
         mechanical="transcription only")
     assert "--model opus --effort high" in line
 
 
-def test_a_title_that_would_break_the_quoting_is_refused():
+def test_a_title_that_would_break_the_quoting_is_refused(launch):
     """A quote in the title ends the -n argument early and renames the session."""
     with pytest.raises(ValueError):
-        dispatch.launch_line("1", dt.date(2026, 9, 9), 'latency "bases"')
+        launch("1", dt.date(2026, 9, 9), 'latency "bases"')
 
 
-def test_a_title_with_a_line_break_is_refused():
+def test_a_title_carrying_history_expansion_is_refused(launch):
+    """The line is pasted into an interactive bash, where ! expands against history."""
     with pytest.raises(ValueError):
-        dispatch.launch_line("1", dt.date(2026, 9, 9), "latency\nbases")
+        launch("1", dt.date(2026, 9, 9), "fix it now!")
 
 
-def test_an_empty_title_is_refused():
+def test_a_title_with_a_line_break_is_refused(launch):
     with pytest.raises(ValueError):
-        dispatch.launch_line("1", dt.date(2026, 9, 9), "   ")
+        launch("1", dt.date(2026, 9, 9), "latency\nbases")
 
 
-def test_an_empty_item_is_refused_rather_than_read_as_no_item():
+def test_an_empty_title_is_refused(launch):
+    with pytest.raises(ValueError):
+        launch("1", dt.date(2026, 9, 9), "   ")
+
+
+def test_an_empty_item_is_refused_rather_than_read_as_no_item(launch):
     """None means no work item. An empty string means a variable that came back empty."""
     with pytest.raises(ValueError):
-        dispatch.launch_line("", dt.date(2026, 9, 9), "latency bases")
+        launch("", dt.date(2026, 9, 9), "latency bases")
 
 
-def test_a_date_that_is_not_a_date_is_refused():
+def test_a_date_that_is_not_a_date_is_refused(launch):
     with pytest.raises(ValueError):
-        dispatch.launch_line("1", "2026-09-09", "latency bases")
+        launch("1", "2026-09-09", "latency bases")
 
 
 # Conflict checking.
@@ -168,6 +194,108 @@ def test_the_brief_says_to_hand_lines_back_rather_than_editing_them():
     assert "hand" in text.lower()
 
 
+def test_the_brief_opens_with_its_heading_and_carries_no_work_line():
+    """/work rides the launch line. A /work line in a pasted block was measured never to
+    fire, so leaving one in the brief only invites that paste again."""
+    text = dispatch.assemble("94266", "x", owned=["a.sql"], forbidden=[], traps=[])
+    assert text.splitlines()[0] == "# Dispatch 94266"
+    assert not any(line.lstrip().startswith("/work") for line in text.splitlines())
+
+
+def test_a_slug_thread_invokes_work_with_its_slug_on_the_launch_line(tmp_path,
+                                                                    monkeypatch):
+    monkeypatch.setattr(threads, "REPO", tmp_path)
+    brief = dispatch.assemble("scone-alerting", "x", owned=["a.md"], forbidden=[],
+                              traps=[])
+    path = dispatch.save_prompt("scone-alerting", dt.date(2026, 9, 9), brief, at=AT)
+    line = dispatch.launch_line("scone-alerting", dt.date(2026, 9, 9), "alerting rules",
+                                brief=path, at=AT)
+    assert '"/work scone-alerting brief: ' in line
+
+
+def test_an_itemless_brief_opens_with_the_bare_heading():
+    text = dispatch.assemble(None, "Draft the alerting rules.", owned=["a.md"],
+                             forbidden=[], traps=[])
+    assert text.splitlines()[0] == "# Dispatch"
+
+
+def test_the_launch_line_is_one_line_carrying_work_first_in_its_prompt(launch):
+    line = launch("94266", dt.date(2026, 9, 9), "latency bases")
+    assert "\n" not in line and "\r" not in line
+    prompt = line.split('" ', 1)[1].split('"', 1)[1]
+    assert prompt.startswith("/work 94266 brief: ")
+
+
+def test_the_launch_line_names_a_block_that_holds_the_whole_brief(tmp_path, monkeypatch):
+    """The session reads the block the line names, so that block has to be the brief
+    exactly, with the brief starting at its heading and not at a /work line."""
+    monkeypatch.setattr(threads, "REPO", tmp_path)
+    brief = dispatch.assemble("94266", "Build the views.", owned=["a.sql"],
+                              forbidden=["b.tmdl"], traps=["```fenced``` trap"])
+    early = dt.datetime(2026, 9, 9, 9, 5)
+    dispatch.save_prompt("94266", dt.date(2026, 9, 9), "An earlier wave.", at=early)
+    path = dispatch.save_prompt("94266", dt.date(2026, 9, 9), brief, at=AT)
+    line = dispatch.launch_line("94266", dt.date(2026, 9, 9), "views", brief=path, at=AT)
+    start = path.read_text(encoding="utf-8").splitlines().index("## Dispatched 13:41") + 1
+    assert "## Dispatched 13:41, starting at line %d, in %s." % (
+        start, path.as_posix()) in line
+    assert start > 1
+    lines = path.read_text(encoding="utf-8").splitlines()
+    block = _blocks_in(lines[lines.index("## Dispatched 13:41"):])[0]
+    body = [row for row in block if row.strip()]
+    fence = body[0]
+    assert set(fence) == {"`"} and len(fence) >= 4
+    assert body[-1] == fence
+    inner = "\n".join(block[block.index(fence) + 1:len(block) - 1 - block[::-1].index(fence)])
+    assert inner.strip() == brief.strip()
+    assert inner.lstrip().startswith("# Dispatch 94266")
+
+
+def test_a_launch_line_without_a_saved_brief_is_refused():
+    """A line with no /work on it starts an ordinary session that writes no record."""
+    with pytest.raises(TypeError):
+        dispatch.launch_line("1", dt.date(2026, 9, 9), "x")
+
+
+def test_a_brief_that_does_not_exist_is_refused(tmp_path):
+    with pytest.raises(ValueError):
+        dispatch.launch_line("1", dt.date(2026, 9, 9), "x",
+                             brief=tmp_path / "missing.md", at=AT)
+
+
+def test_a_relative_brief_path_is_refused(launch):
+    with pytest.raises(ValueError):
+        dispatch.launch_line("1", dt.date(2026, 9, 9), "x",
+                             brief="_Runs/threads/94266/2026-09-09.md", at=AT)
+
+
+def test_a_brief_without_the_named_heading_is_refused(launch):
+    with pytest.raises(ValueError):
+        dispatch.launch_line("1", dt.date(2026, 9, 9), "x", brief=launch.path,
+                             at=dt.datetime(2026, 9, 9, 8, 0))
+
+
+def test_a_brief_holding_the_heading_twice_is_refused(tmp_path):
+    path = tmp_path / "2026-09-09.md"
+    path.write_text("## Dispatched 13:41\n\nx\n\n## Dispatched 13:41\n\ny\n",
+                    encoding="utf-8")
+    with pytest.raises(ValueError):
+        dispatch.launch_line("1", dt.date(2026, 9, 9), "x", brief=path, at=AT)
+
+
+def test_a_brief_path_that_would_break_the_quoting_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(threads, "REPO", tmp_path / "a$b")
+    path = dispatch.save_prompt("94266", dt.date(2026, 9, 9), "x", at=AT)
+    with pytest.raises(ValueError):
+        dispatch.launch_line("1", dt.date(2026, 9, 9), "x", brief=path, at=AT)
+
+
+def test_a_dispatch_time_that_is_only_a_date_is_refused(launch):
+    with pytest.raises(ValueError):
+        dispatch.launch_line("1", dt.date(2026, 9, 9), "x", brief=launch.path,
+                             at=dt.date(2026, 9, 9))
+
+
 def test_an_itemless_brief_drops_the_item_rather_than_printing_none():
     text = dispatch.assemble(None, "Draft the alerting rules.", owned=["a.md"],
                              forbidden=[], traps=[])
@@ -223,11 +351,24 @@ def test_a_prompt_carrying_a_fence_is_not_cut_short_by_the_wrapper(tmp_path,
 def test_two_prompts_in_one_day_both_survive(tmp_path, monkeypatch):
     monkeypatch.setattr(threads, "REPO", tmp_path)
     d = dt.date(2026, 9, 9)
-    first = dispatch.save_prompt("94266", d, "First dispatch.")
-    second = dispatch.save_prompt("94266", d, "Second dispatch.")
+    first = dispatch.save_prompt("94266", d, "First dispatch.",
+                                 at=dt.datetime(2026, 9, 9, 9, 5))
+    second = dispatch.save_prompt("94266", d, "Second dispatch.", at=AT)
     assert first == second
     on_disk = second.read_text(encoding="utf-8")
     assert "First dispatch." in on_disk and "Second dispatch." in on_disk
+
+
+def test_two_prompts_in_one_minute_are_refused_rather_than_sharing_a_heading(
+        tmp_path, monkeypatch):
+    """The launch line names a block by its heading, so two under one heading would
+    leave the session to pick either brief."""
+    monkeypatch.setattr(threads, "REPO", tmp_path)
+    d = dt.date(2026, 9, 9)
+    path = dispatch.save_prompt("94266", d, "First dispatch.", at=AT)
+    with pytest.raises(ValueError):
+        dispatch.save_prompt("94266", d, "Second dispatch.", at=AT)
+    assert "Second dispatch." not in path.read_text(encoding="utf-8")
 
 
 def test_an_empty_prompt_is_refused_and_writes_nothing(tmp_path, monkeypatch):
@@ -429,8 +570,9 @@ def test_the_rebuild_takes_every_day_and_every_block_and_never_the_forbidden_fen
     wednesday_second = dispatch.assemble("94266", "x", owned=["sql/wed_two.sql"],
                                          forbidden=[], traps=[])
     dispatch.save_prompt("94266", dt.date(2026, 9, 7), monday)
-    dispatch.save_prompt("94266", dt.date(2026, 9, 9), wednesday_first)
-    dispatch.save_prompt("94266", dt.date(2026, 9, 9), wednesday_second)
+    dispatch.save_prompt("94266", dt.date(2026, 9, 9), wednesday_first,
+                         at=dt.datetime(2026, 9, 9, 9, 5))
+    dispatch.save_prompt("94266", dt.date(2026, 9, 9), wednesday_second, at=AT)
     assert owned_from_prompts("94266") == [
         "sql/monday.sql", "sql/wed_one.sql", "sql/wed_two.sql"]
 
