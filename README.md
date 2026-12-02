@@ -80,6 +80,7 @@ Every key is optional. The third column is what the code uses when the key is mi
 | `commit_text.strict_clones` | list of text | `[]` | The clones whose commits and pull requests get the stricter rules. The folder name of each is also taken as its repository's name, in an origin that ends in `/_git/<name>` and in a `--repository` argument. |
 | `commit_text.strict_repo_ids` | list of text | `[]` | The repository ids a pull request command may name with `--repository`, listed in the same order as the clones. |
 | `install.tooling_root` | text | written by the installer | The folder that holds `desk` and `work`, which the gate protects as its own source. Leave it out of a site folder. |
+| `install.tooling_is_checkout` | true or false | written by the installer | Whether that folder is itself a git checkout. When it is, the gate also protects `work` and `desk` in a worktree of it, a sibling folder whose name starts with the checkout's name and a hyphen or a dot. Leave it out of a site folder. |
 | `install.python` | text | written by the installer | The Python the hook commands are started with. Leave it out of a site folder. |
 
 A site may add keys of its own. A key the code does not know is carried into the installed file as it is.
