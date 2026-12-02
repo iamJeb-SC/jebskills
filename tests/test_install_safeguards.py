@@ -231,7 +231,7 @@ def test_a_copy_that_fails_partway_leaves_every_installed_file_wholly_old_or_who
     for target, _source in pairs:
         target.write_bytes(OLD)
     staged = fail_at_the_staged_copy(monkeypatch, number)
-    with pytest.raises(OSError):
+    with pytest.raises(SystemExit):
         run(home)
     assert len(staged) == number
     seen = {"old": 0, "new": 0}
@@ -254,7 +254,7 @@ def test_after_the_fault_a_second_run_finishes_the_install(home, monkeypatch):
         target.write_bytes(OLD)
     with monkeypatch.context() as patch:
         fail_at_the_staged_copy(patch, 3)
-        with pytest.raises(OSError):
+        with pytest.raises(SystemExit):
             run(home)
     assert run(home) == 0
     for target, source in pairs:
@@ -271,7 +271,7 @@ def test_the_site_folder_copy_is_whole_too(home, tmp_path, monkeypatch):
     before = {name: (site_dir / name).read_bytes()
               for name in ("house.md", "reference/deploys.md", "agents/recon.md")}
     staged = fail_at_the_staged_copy(monkeypatch, 2)
-    with pytest.raises(OSError):
+    with pytest.raises(SystemExit):
         run(home, "--site", folder)
     assert len(staged) == 2
     for name, data in before.items():

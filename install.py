@@ -219,6 +219,17 @@ def _in_the_way(target):
     return None
 
 
+def _read_only(target):
+    """Why a file that is there cannot be replaced, as text, or None when it can.
+
+    A read-only file is found here, before the first write, because the move that replaces
+    it would otherwise fail part way through a run with some files new and some old.
+    """
+    if target.is_file() and not os.access(str(target), os.W_OK):
+        return "%s is read-only, so it cannot be replaced" % (target,)
+    return None
+
+
 def _file_item(source, target, what, detail=""):
     """Where one file stands: missing, already the same bytes, or different."""
     if not source.is_file():
@@ -232,6 +243,9 @@ def _file_item(source, target, what, detail=""):
         state = "current"
     else:
         state = "replaced"
+        blocked = _read_only(target)
+        if blocked:
+            return Item("refused", what, blocked)
     return Item(state, what, detail, source=source, target=target)
 
 
@@ -306,6 +320,8 @@ def _plan_site(plan):
         except (OSError, UnicodeError, ValueError):
             held = None
         site_item = Item("current" if held == plan.site else "replaced", what)
+        if site_item.state == "replaced" and _read_only(target):
+            site_item = Item("refused", what, _read_only(target))
     if plan.site_folder is None:
         site_item.detail = "the install section only, since no --site was given"
 
@@ -499,6 +515,9 @@ def make_plan(site_folder, relink, no_site=False):
     else:
         state = "current"
     plan.settings_item = Item(state, "settings.json")
+    if state == "replaced" and _read_only(siteconfig.settings_file()):
+        plan.settings_item = Item("refused", "settings.json",
+                                  _read_only(siteconfig.settings_file()))
     plan.settings_written = False
     plan.said = ""
     return plan
@@ -668,6 +687,14 @@ def run(args, worktree_note=None):
 
     try:
         apply_plan(plan)
+    except OSError as err:
+        # A file another program holds open cannot be seen by the checks. Every copy is
+        # whole or absent and every replaced file has its backup, so the way out is the
+        # same run again, which writes what is left and leaves the rest alone.
+        raise SystemExit(
+            "The run stopped part way: %s. Some files were written and some were not. Deal "
+            "with what stopped it and run the installer again with the same arguments; it "
+            "writes what is left and leaves what is already current alone." % (err,))
     finally:
         if plan.said.strip():
             print("The work installer said:")

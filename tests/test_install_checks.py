@@ -3,6 +3,7 @@ found it. Each test here takes a picture of the home, is refused, and compares."
 
 import json
 import os
+import stat
 
 import pytest
 
@@ -245,3 +246,71 @@ def test_a_source_missing_from_the_checkout_is_refused_before_any_write(
     assert list(home.iterdir()) == []
     assert "the source %s is missing" % (ROOT / "scripts" / "never_written.py") in (
         capsys.readouterr().out)
+
+
+# --- a file that cannot be replaced --------------------------------------------------------
+
+def _writable_again(paths):
+    for path in paths:
+        os.chmod(str(path), stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_a_read_only_file_that_would_be_replaced_is_refused_before_any_write(home, capsys):
+    run(home)
+    capsys.readouterr()
+    module = profile(home) / "hooks" / "work" / "policy.py"
+    script = profile(home) / "scripts" / "ado_note.py"
+    for path in (module, script):
+        path.write_text("an older copy\n", encoding="utf-8")
+        os.chmod(str(path), stat.S_IREAD)
+    try:
+        before = snapshot(home)
+        said = refused(home)
+        assert "2 item(s) refused, so nothing was changed" in said
+        assert snapshot(home) == before
+        lines = [line for line in capsys.readouterr().out.splitlines()
+                 if line.startswith("refused")]
+        assert len(lines) == 2
+        assert all("is read-only, so it cannot be replaced" in line for line in lines)
+        assert "hooks/work/policy.py" in lines[0] and "scripts/ado_note.py" in lines[1]
+    finally:
+        _writable_again((module, script))
+
+
+def test_a_read_only_settings_file_that_needs_an_entry_is_refused_before_any_write(home):
+    settings = profile(home) / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("{}\n", encoding="utf-8")
+    os.chmod(str(settings), stat.S_IREAD)
+    try:
+        before = snapshot(home)
+        refused(home)
+        assert snapshot(home) == before
+    finally:
+        _writable_again((settings,))
+
+
+def test_a_read_only_file_that_is_already_current_is_left_alone(home, capsys):
+    run(home)
+    script = profile(home) / "scripts" / "ai_tone.py"
+    os.chmod(str(script), stat.S_IREAD)
+    try:
+        capsys.readouterr()
+        before = snapshot(home)
+        assert run(home) == 0
+        assert snapshot(home) == before
+        assert "Nothing changed" in capsys.readouterr().out
+    finally:
+        _writable_again((script,))
+
+
+def test_a_write_that_fails_part_way_says_to_run_again_and_shows_no_traceback(
+        home, monkeypatch):
+    def held_open(plan):
+        raise PermissionError(13, "the file is held open by another program")
+
+    monkeypatch.setattr(installer, "apply_plan", held_open)
+    said = refused(home)
+    assert said.startswith("The run stopped part way: ")
+    assert "held open by another program" in said
+    assert "run the installer again with the same arguments" in said
