@@ -33,11 +33,15 @@ os.environ[siteconfig.PIN_ENV] = str(FIXTURE_FILE)
 # The tone lint the tracker writer imports is loaded here from this checkout's scripts
 # folder, before ado_write goes looking for it under the pinned home. That home is a real
 # folder only on the machine the fixture was written on, so without this the suite read an
-# installed file there and failed at import on every other machine.
+# installed file there and failed at import on every other machine. The folder comes off
+# the path again once the module is loaded, so a test that takes the lint away finds none.
 REPO_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 if (REPO_SCRIPTS / "ai_tone.py").is_file():
     sys.path.insert(0, str(REPO_SCRIPTS))
-    import ai_tone  # noqa: E402,F401
+    try:
+        import ai_tone  # noqa: E402,F401
+    finally:
+        sys.path.remove(str(REPO_SCRIPTS))
 
 import run_record  # noqa: E402
 

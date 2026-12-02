@@ -75,6 +75,10 @@ def company_site(home):
     import path and whatever tone lint was loaded are put back afterwards."""
     earlier = siteconfig.pin(site=COMPANY, home=home)
     path_before = list(sys.path)
+    # Another test's import can leave a folder holding a real tone lint on the path, and
+    # the hook would find that one once its own scripts folder is gone.
+    sys.path[:] = [entry for entry in sys.path
+                   if not (Path(entry or ".") / "ai_tone.py").is_file()]
     lint_before = sys.modules.pop("ai_tone", None)
     hook._SITE_WARNED = False
     yield

@@ -32,6 +32,7 @@ def test_a_hobby_install_into_an_empty_home(home, launcher, capsys):
     assert run(home) == 0
 
     assert site_of(home) == {"install": {"tooling_root": str(ROOT),
+                                         "tooling_is_checkout": (ROOT / ".git").exists(),
                                          "python": launcher.as_posix()}}
     assert not (installed(home) / "site").exists()
     for name in MODULES:
@@ -79,7 +80,9 @@ def test_a_site_install_into_an_empty_home(home, tmp_path, launcher, capsys):
     assert run(home, "--site", folder) == 0
 
     wanted = company_site()
-    wanted["install"] = {"tooling_root": str(ROOT), "python": launcher.as_posix()}
+    wanted["install"] = {"tooling_root": str(ROOT),
+                         "tooling_is_checkout": (ROOT / ".git").exists(),
+                         "python": launcher.as_posix()}
     assert site_of(home) == wanted
 
     # Nine entries: the seven, the tone lint and the commit text check.

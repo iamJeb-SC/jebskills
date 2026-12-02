@@ -1303,7 +1303,15 @@ class TestPreproductionWrites(GateCase):
         spec = importlib.util.spec_from_file_location("desk_threads_fence_check",
                                                       desk_threads)
         threads_module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(threads_module)
+        # threads imports desksite from its own folder, which is on the path in the desk
+        # suite and not in this one, so it is put there for the length of the load.
+        desk_folder = str(desk_threads.parent)
+        sys.path.insert(0, desk_folder)
+        try:
+            spec.loader.exec_module(threads_module)
+        finally:
+            sys.path.remove(desk_folder)
+            sys.modules.pop("desksite", None)
         from hooks import gate_prompt as prompt_module
         modules = {"run_record": run_record, "preprod_store": store_module,
                    "desk/threads": threads_module, "hooks/gate_prompt": prompt_module}
