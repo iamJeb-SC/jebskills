@@ -989,8 +989,16 @@ def _glob_protected(word, cwd):
         first, second = comps[at], comps[at + 1]
         for leaf, why in (("work", action_class.WORK_TOOLING_LABEL),
                           ("desk", action_class.DESK_TOOLING_LABEL)):
-            if (_could_be_tooling_folder(first) and _comp_matches(second, leaf)
-                    and not (_has_glob(first) and _has_glob(second))):
+            if not _comp_matches(second, leaf):
+                continue
+            if _could_be_tooling_folder(first) and not (_has_glob(first) and _has_glob(second)):
+                return why
+            # A worktree of the tooling repository under a name of its own is known by what
+            # its .git file says, which can be asked only of a folder spelled out in full.
+            if (action_class.TOOLING_IS_CHECKOUT
+                    and not any(_has_glob(piece) for piece in comps[:at + 1])
+                    and action_class.is_linked_tooling_worktree(
+                        action_class._folder_of(comps[:at + 1]))):
                 return why
     last = comps[-1]
     parent = comps[-2] if len(comps) > 1 else ""
@@ -2292,6 +2300,11 @@ _MAYBE_PROTECTED = re.compile(
     (_TOOLING_WORD + "|" if _TOOLING_WORD else "")
     + r"settings|settin~|\.claude|claude~|hooks|skills[\\/]+work|site-packages|sitecustomize"
     r"|usercustomize|\.pth\b|state[\\/]+work|[\\/]work\b", re.I)
+# Under a checkout root a worktree copy may sit in a folder of any name, so a path through
+# a desk folder has to be resolved and asked about, as one through a work folder always
+# was. With no checkout root this matches nothing.
+_MAYBE_A_WORKTREE_DESK = re.compile(r"[\\/]desk\b" if action_class.TOOLING_IS_CHECKOUT
+                                    else r"(?!)", re.I)
 _MAX_RESOLVED_CANDIDATES = 30
 
 
@@ -2452,16 +2465,81 @@ def _with_assigned_literals(arguments, window):
 
 _JOINED_PARTS = re.compile(r"""['"]\s*\)?\s*(?:/|,|\+)\s*[rbfuRBFU]{0,2}['"]""")
 
+# Where a relative path in the command being decided may be standing when it runs: the
+# directory of every cd the line spells out, and whether it holds one that cannot be read.
+# Kept only under a checkout root. There a worktree's own folder is the tooling folder, so
+# a program standing in it writes the gate's code as work/x.py, a path that names nothing
+# the text screen knows. Inside a larger repository the same write had to say the tooling
+# folder's name, and the screen caught the name.
+_STANDING = {"bases": (), "unsure": False}
+_A_PATH_WORD = re.compile(r"""[^\s"'`()<>|,;=]+""")
+_LEAVES = ("work", "desk")
+
+
+def _note_where_the_command_stands(payload):
+    """Record the cd targets of the command about to be decided. A no-op without a checkout root."""
+    _STANDING.update(bases=(), unsure=False)
+    if not action_class.TOOLING_IS_CHECKOUT or not isinstance(payload, dict):
+        return
+    tool_input = payload.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if not isinstance(command, str) or not command:
+        return
+    cwd = str(payload.get("cwd") or "")
+    try:
+        stripped = strip_heredoc_bodies(action_class.expand_command_words(command))
+        bases = []
+        for target in action_class.literal_cd_targets(stripped):
+            text = target.replace(chr(92), "/")
+            drive = re.match(r"^/([A-Za-z])(?:/|$)", text)
+            if drive:
+                text = drive.group(1).upper() + ":" + text[2:]
+            if not action_class.is_absolute_text(text) and cwd:
+                text = cwd.replace(chr(92), "/").rstrip("/") + "/" + text
+            bases.append(text)
+        _STANDING.update(bases=tuple(bases), unsure=bool(action_class.non_literal_cd(stripped)))
+    except Exception:
+        # Not knowing where the command stands is the unsure case, never the clear one.
+        _STANDING.update(bases=(), unsure=True)
+
+
+def _relative_tooling_write(candidate, cwd, tried):
+    """Whether a write call's argument names, by a relative path, a file under work or desk
+    of a tooling folder the command may be standing in. Asked only under a checkout root."""
+    for word in _A_PATH_WORD.findall(candidate):
+        if (word in tried or len(tried) >= _MAX_RESOLVED_CANDIDATES
+                or word[:1] in "$~%-" or "://" in word or action_class.is_absolute_text(word)
+                or word[:1] in "/\\"):
+            continue
+        if not any(piece.lower() in _LEAVES for piece in re.split(r"[\\/]+", word)):
+            continue
+        tried.add(word)
+        if _STANDING["unsure"]:
+            return True
+        for base in (cwd,) + tuple(_STANDING["bases"]):
+            if not base:
+                continue
+            try:
+                if (action_class.under_tooling_dir(word, base)
+                        or action_class.under_desk_tooling(word, base)):
+                    return True
+            except (OSError, ValueError):
+                return True
+    return False
+
 
 def _argument_is_protected(argument, cwd, sites, tried):
     for candidate in {argument, _joined(argument), _JOINED_PARTS.sub("/", argument)}:
         if _PROTECTED_FRAGMENT.search(candidate):
             return True
+        if action_class.TOOLING_IS_CHECKOUT and _relative_tooling_write(candidate, cwd, tried):
+            return True
     flat = os.path.normcase(argument.replace("/", os.sep))
     if any(site in flat for site in sites):
         return True
     for found in _DRIVE_PATH.findall(argument):
-        if found in tried or not _MAYBE_PROTECTED.search(found) or len(tried) >= _MAX_RESOLVED_CANDIDATES:
+        if (found in tried or len(tried) >= _MAX_RESOLVED_CANDIDATES
+                or not (_MAYBE_PROTECTED.search(found) or _MAYBE_A_WORKTREE_DESK.search(found))):
             continue
         tried.add(found)
         try:
@@ -3245,10 +3323,12 @@ def _truthful(result, payload):
 
 def decide(payload, item=None):
     action_class.begin_resolve_cache()
+    _note_where_the_command_stands(payload)
     try:
         return _truthful(_decide(payload, item), payload)
     finally:
         action_class.end_resolve_cache()
+        _STANDING.update(bases=(), unsure=False)
 
 
 def _decide(payload, item=None):

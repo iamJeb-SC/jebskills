@@ -430,8 +430,11 @@ def test_a_worktree_copy_is_gate_source_only_while_it_is_the_committed_one(tmp_p
             GATE_SOURCE, pin, home, args=[str(own), str(stranger), json.dumps(checks)]))
 
     seen = ask({"install": {"tooling_root": str(repo), "tooling_is_checkout": True}}, "on.json")
+    # The worktree of another name is a linked worktree of this same repository, which its
+    # .git file says, so a run working in it is excused its unchanged copy as well.
+    # test_linked_worktree.py holds the cases where the name is all there is to go on.
     assert seen == {"unchanged": True, "unchanged test": True, "edited": False, "new": False,
-                    "outside work": False, "a worktree of another name": False,
+                    "outside work": False, "a worktree of another name": True,
                     "the main checkout": True}
     # Without the key the copy is looked for one folder down, where this layout has none,
     # so nothing in the worktree is exempt. Only the main checkout is, by its exact path.

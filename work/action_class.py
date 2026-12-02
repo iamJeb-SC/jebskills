@@ -3096,13 +3096,97 @@ def is_tooling_folder_name(component):
     return TOOLING_IS_CHECKOUT and component.startswith((name + "-", name + "."))
 
 
+# What is_linked_tooling_worktree found, by folder, for the life of the process. A hook is
+# one process per call and a worktree does not change hands inside one.
+_LINKED_WORKTREES = {}
+# How much of a .git file is read. The one line it holds is a few dozen bytes.
+_GIT_FILE_BYTES = 4096
+
+
+@functools.lru_cache(maxsize=1)
+def _tooling_worktrees_dir():
+    """Where git keeps the linked worktrees of the tooling repository: .git\\worktrees under
+    the tooling root, resolved, or None when that cannot be worked out."""
+    if not TOOLING_SOURCE:
+        return None
+    try:
+        return (Path(TOOLING_SOURCE) / ".git" / "worktrees").resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _folder_of(parts):
+    """The folder a run of path parts names, as text. A bare drive is given its separator,
+    since c: joined to a name is a path relative to wherever that drive stands."""
+    parts = [str(part) for part in parts]
+    if not parts:
+        return ""
+    head = parts[0] + os.sep if parts[0].endswith(":") else parts[0]
+    return os.path.join(head, *parts[1:])
+
+
+def is_linked_tooling_worktree(folder):
+    """Whether a folder is a linked git worktree of the tooling repository, whatever its name.
+
+    `git worktree add` can put a worktree anywhere under any name, and a name that is not
+    the repository's says nothing. What does is the .git entry git leaves in a linked
+    worktree: a file whose one line reads `gitdir: <main checkout>/.git/worktrees/<name>`.
+    A folder whose .git file points inside the tooling root's own .git\\worktrees is a
+    copy of the tooling. A .git that is a folder is a clone of its own and is not looked
+    into; a file that cannot be read, or says anything else, is not a worktree of the
+    tooling. This never raises, and it is asked only when the tooling root is a checkout
+    root: one stat and one short read for a folder, remembered after that.
+    """
+    if not TOOLING_IS_CHECKOUT or not folder:
+        return False
+    key = os.path.normcase(str(folder))
+    known = _LINKED_WORKTREES.get(key)
+    if known is None:
+        try:
+            known = _points_into_the_tooling(Path(str(folder)))
+        except Exception:
+            known = False
+        _LINKED_WORKTREES[key] = known
+    return known
+
+
+def _points_into_the_tooling(folder):
+    marker = folder / ".git"
+    if not marker.is_file():
+        return False
+    with open(marker, "rb") as handle:
+        lines = handle.read(_GIT_FILE_BYTES).decode("utf-8", "replace").splitlines()
+    first = lines[0].strip() if lines else ""
+    if first[:7].lower() != "gitdir:":
+        return False
+    named = first[7:].strip()
+    base = _tooling_worktrees_dir()
+    if not named or base is None:
+        return False
+    target = Path(named)
+    if not target.is_absolute():
+        # Git can be told to write the path relative to the worktree it sits in.
+        target = folder / target
+    # Both resolved, so the short and the long spelling of one folder, either slash and
+    # either case compare as the one path they are.
+    return base in target.resolve().parents
+
+
 def runs_through_tooling(parts, leaves=("work", "desk"), then=()):
     """Whether lower-case path parts run through a tooling folder, then one of leaves
-    directly inside it, then the names in then."""
+    directly inside it, then the names in then.
+
+    A tooling folder is one is_tooling_folder_name knows by its name. Under a checkout
+    root it is also any folder that is a linked worktree of the tooling repository, which
+    is asked of the folder itself and only for a path that has work or desk in it.
+    """
     then = tuple(then)
     for i in range(len(parts) - 1):
-        if (parts[i + 1] in leaves and is_tooling_folder_name(parts[i])
-                and tuple(parts[i + 2:i + 2 + len(then)]) == then):
+        if parts[i + 1] not in leaves or tuple(parts[i + 2:i + 2 + len(then)]) != then:
+            continue
+        if is_tooling_folder_name(parts[i]):
+            return True
+        if TOOLING_IS_CHECKOUT and is_linked_tooling_worktree(_folder_of(parts[:i + 1])):
             return True
     return False
 
@@ -3112,14 +3196,15 @@ def _worktree_copy(worktree):
 
     Inside a larger repository the copy is the tooling root's folder under the worktree.
     When the tooling root is a checkout root, the copy is work directly under a worktree
-    of that repository, and only a worktree named for it counts: a run on any other
-    repository that happens to have a work folder gets no exemption for it.
+    of that repository: one named for it, or one whose .git file says it is. A run on any
+    other repository that happens to have a work folder gets no exemption for it.
     """
     if not TOOLING_NAME:
         return None
     if not TOOLING_IS_CHECKOUT:
         return Path(worktree) / TOOLING_NAME / "work"
-    if is_tooling_folder_name(Path(worktree).name.lower()):
+    if (is_tooling_folder_name(Path(worktree).name.lower())
+            or is_linked_tooling_worktree(worktree)):
         return Path(worktree) / "work"
     return None
 
