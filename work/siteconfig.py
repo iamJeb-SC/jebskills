@@ -12,17 +12,28 @@ the installed folder, and nothing here is specific to Windows, so it imports any
 A missing site file is not an error. It is the hobby install, which has no tracker, no
 production hosts and no catalog, and load() answers with DEFAULTS. A site file that is
 there but damaged is an error: load() and get() raise SiteConfigError when the file
-cannot be read, is not valid JSON, is not an object, or holds a known key of the wrong
-type. The two cases are kept apart because DEFAULTS protects nothing. On a machine that
-has a site file, answering a damaged one with DEFAULTS would empty the production host
-list and switch the gate's protection off with nobody told, so a caller in the gate
-treats the error as a refusal and never as hobby mode. Only a file that was never
-installed means there is nothing to protect.
+cannot be read, is not valid JSON, is not an object, or fails the check below. The two
+cases are kept apart because DEFAULTS protects nothing. On a machine that has a site
+file, answering a damaged one with DEFAULTS would empty the production host list and
+switch the gate's protection off with nobody told, so a caller in the gate treats the
+error as a refusal and never as hobby mode. Only a file that was never installed means
+there is nothing to protect, and a machine whose installed site folder still holds files
+while the site file beside it is gone is not that: it lost its site file, and that
+raises too.
+
+The check is strict about the sections this code reads, because each of these was
+measured loading without complaint and leaving the gate with no production hosts: a key
+spelled production.host, a section spelled Production, a host list holding only blanks,
+and a production section written twice. The sections in _SHAPES are known and their keys
+are closed. A key such a section does not take raises, each key has a type, a list of
+text may hold no blank entry, and the keys of an object valued setting may not be blank.
+A top level section whose name is a known one in another case raises. An object that
+repeats a key raises, at any depth. Any other top level section is a site's own: it is
+kept as it is and never checked, and is read with get("section.key", default).
 
 The merge is deep. An object in the site file is merged into the default object key by
-key, and a list or a scalar replaces the default outright. A key DEFAULTS does not name
-is kept as it is and never type checked, so a later section can add its own and read it
-with get("section.key", default).
+key, and a list or a scalar replaces the default outright. A known key DEFAULTS does not
+name has no default: it is absent until a site sets it.
 
 load() reads the file once per process and hands back a fresh copy on every call, so one
 caller cannot change what the next one sees. reload() drops what was read.
@@ -91,12 +102,33 @@ def _text_or_null(value):
     return None if value is None or isinstance(value, str) else _kind(value)
 
 
+def _flag(value):
+    return None if isinstance(value, bool) else _kind(value)
+
+
+def _blank(text):
+    """What to call a string with nothing in it, or None for one that holds something."""
+    if text.strip():
+        return None
+    return "an empty string" if text == "" else "a string of spaces only"
+
+
 def _text_list(value):
     if not isinstance(value, list):
         return _kind(value)
     for item in value:
         if not isinstance(item, str):
             return "a list holding %s" % (_kind(item),)
+        if _blank(item):
+            # A blank host or schema names nothing, so a list of them protects nothing.
+            return "a list holding %s" % (_blank(item),)
+    return None
+
+
+def _blank_key(value):
+    for key in value:
+        if not isinstance(key, str) or _blank(key):
+            return "an object with a blank key"
     return None
 
 
@@ -106,7 +138,7 @@ def _text_map(value):
     for key, item in value.items():
         if not isinstance(item, str):
             return "an object whose %r is %s" % (key, _kind(item))
-    return None
+    return _blank_key(value)
 
 
 def _list_map(value):
@@ -116,7 +148,7 @@ def _list_map(value):
         wrong = _text_list(item)
         if wrong:
             return "an object whose %r is %s" % (key, wrong)
-    return None
+    return _blank_key(value)
 
 
 _TEXT = ("a string", _text)
@@ -124,20 +156,28 @@ _TEXT_OR_NULL = ("a string or null", _text_or_null)
 _TEXT_LIST = ("a list of strings", _text_list)
 _TEXT_MAP = ("an object of strings", _text_map)
 _LIST_MAP = ("an object of string lists", _list_map)
+_FLAG = ("true or false", _flag)
 
-# The type every key in DEFAULTS has to hold. DEFAULTS cannot say it alone, because a
-# null there stands for a string nobody has given yet. A test keeps the two in step.
+# The sections this code reads, the keys each one takes and the type each key has to hold.
+# Every key in DEFAULTS is here, which a test checks, and so is every other key the code
+# reads with get(): those have no default and are absent until a site sets them. A key a
+# section does not list is refused, since a misspelt key would otherwise load as nothing.
 _SHAPES = {
     "tracker": {"kind": _TEXT, "org": _TEXT_OR_NULL, "owner": _TEXT_OR_NULL,
                 "project_team": _TEXT_MAP, "no_unattended_move": _TEXT_LIST},
     "production": {"hosts": _TEXT_LIST, "always": _LIST_MAP, "preprod_hosts": _TEXT_LIST,
-                   "refused_schemas": _TEXT_LIST},
+                   "refused_schemas": _TEXT_LIST, "preprod_databases": _TEXT_MAP},
     "catalog": {"repo": _TEXT_OR_NULL, "targets": _TEXT_LIST,
                 "default_target": _TEXT_OR_NULL},
-    "desk": {"root": _TEXT_OR_NULL},
+    "desk": {"root": _TEXT_OR_NULL, "house_required": _FLAG},
     "canvas": {"shim": _TEXT_OR_NULL},
-    "install": {"tooling_root": _TEXT_OR_NULL, "python": _TEXT_OR_NULL},
+    "install": {"tooling_root": _TEXT_OR_NULL, "tooling_is_checkout": _FLAG,
+                "python": _TEXT_OR_NULL, "claude_image": _TEXT_OR_NULL},
+    "tone": {"strict_repos": _TEXT_LIST, "hook": _FLAG},
+    "commit_text": {"hook": _FLAG, "strict_clones": _TEXT_LIST,
+                    "strict_repo_ids": _TEXT_LIST},
 }
+_KNOWN_SECTIONS = {name.lower(): name for name in _SHAPES}
 
 _MISSING = object()
 
@@ -151,9 +191,22 @@ _CACHE = None
 
 
 def _check(site, source):
-    """Raise SiteConfigError unless site is an object whose known keys hold the right types."""
+    """Raise SiteConfigError unless site is an object whose known sections are sound.
+
+    A known section has to be spelled as _SHAPES spells it, hold only the keys it takes,
+    and hold the right type in each. A section _SHAPES does not name is a site's own and
+    is not looked at.
+    """
     if not isinstance(site, dict):
         raise SiteConfigError("%s must hold a JSON object, found %s" % (source, _kind(site)))
+    for section in site:
+        if section in _SHAPES or not isinstance(section, str):
+            continue
+        meant = _KNOWN_SECTIONS.get(section.strip().lower())
+        if meant:
+            raise SiteConfigError(
+                "%s: the section %r must be spelled %r, exactly and in lower case; as it "
+                "is written nothing in it would be read" % (source, section, meant))
     for section, keys in _SHAPES.items():
         if section not in site:
             continue
@@ -161,6 +214,11 @@ def _check(site, source):
         if not isinstance(block, dict):
             raise SiteConfigError("%s: %s must be an object, found %s"
                                   % (source, section, _kind(block)))
+        for key in block:
+            if key not in keys:
+                raise SiteConfigError(
+                    "%s: %s has no key %r, so it would be read as nothing; the keys %s "
+                    "takes are %s" % (source, section, key, section, ", ".join(keys)))
         for key, (wanted, wrong) in keys.items():
             if key not in block:
                 continue
@@ -181,6 +239,24 @@ def _merge(base, over):
     return merged
 
 
+class _RepeatedKey(ValueError):
+    """An object in the file names one key twice."""
+
+
+def _no_repeated_key(pairs):
+    """The object a JSON parser hands over, refused when it names a key twice.
+
+    json keeps the last of two keys with one name and says nothing, so a second production
+    section lower down the file, an empty one included, would quietly replace the first.
+    """
+    found = {}
+    for key, value in pairs:
+        if key in found:
+            raise _RepeatedKey(key)
+        found[key] = value
+    return found
+
+
 def _read_json(path, source, missing_is_fine):
     """The parsed file, or _MISSING for a file that is not there when that is allowed."""
     try:
@@ -192,9 +268,34 @@ def _read_json(path, source, missing_is_fine):
     except (OSError, UnicodeError) as exc:
         raise SiteConfigError("%s could not be read: %s" % (source, exc))
     try:
-        return json.loads(text)
+        return json.loads(text, object_pairs_hook=_no_repeated_key)
+    except _RepeatedKey as exc:
+        raise SiteConfigError(
+            "%s names the key %r twice in one object, and only the last of the two would "
+            "be read, so which was meant cannot be told" % (source, exc.args[0]))
     except (ValueError, RecursionError) as exc:
         raise SiteConfigError("%s is not valid JSON: %s" % (source, exc))
+
+
+def _holds_a_file(folder):
+    """Whether a folder is there and has at least one file in it, at any depth.
+
+    A folder that is there and cannot be listed counts as holding one, since nobody can say
+    it is empty.
+    """
+    try:
+        entries = list(os.scandir(str(folder)))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    for entry in entries:
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                return True
+        except OSError:
+            return True
+    return any(_holds_a_file(entry.path) for entry in entries)
 
 
 def _env_pin():
@@ -286,6 +387,14 @@ def _merged():
             return _CACHE[1]
         source = "the site file %s" % (path,)
         site = _read_json(path, source, missing_is_fine=True)
+        if site is _MISSING and _holds_a_file(site_dir()):
+            # The installer copies a site's other files to this folder and never makes it
+            # for an install with no site, so files there with no site file beside them
+            # are a site machine that lost its site file.
+            raise SiteConfigError(
+                "%s is missing, while the site folder %s is there and holds files. That is "
+                "a machine whose site file was lost and not a machine with no site, so it "
+                "is not read as one with no production hosts" % (source, site_dir()))
     merged = copy.deepcopy(DEFAULTS)
     if site is not _MISSING:
         _check(site, source)

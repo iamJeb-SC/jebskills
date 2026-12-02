@@ -14,6 +14,7 @@ the real az could not be found even by a script that went looking for it.
 """
 
 import copy
+import importlib.util
 import json
 import os
 import shutil
@@ -30,6 +31,27 @@ for _folder in (SCRIPTS, WORK):
     if _folder not in sys.path:
         sys.path.insert(0, _folder)
 
+
+def _load_the_guard():
+    """The real paths guard, loaded from the work suite's folder by its file, since that
+    folder is a package of its own and is not on the path here."""
+    spec = importlib.util.spec_from_file_location(
+        "jebskills_real_paths_guard", os.path.join(WORK, "tests", "real_paths_guard.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# The guard goes in before siteconfig or either script is imported. The fixture's home and
+# the strict repository the pin names are real folders on the machine the fixture was
+# written on, and from here on a read of one fails the way it would on any other machine.
+# The children this suite starts run isolated, with -I, which ignores PYTHONPATH, so the
+# guard is not loaded into them; they are kept off the real folders by the pin each is
+# given and by a PATH cut down to the system folder.
+real_paths_guard = _load_the_guard()
+real_paths_guard.install()
+
 import siteconfig  # noqa: E402
 
 with open(os.path.join(WORK, "tests", "site_fixture.json"), "r", encoding="utf-8") as _fh:
@@ -45,6 +67,32 @@ import ai_tone  # noqa: E402
 
 def _forget_warning():
     ai_tone._SITE_WARNED = False
+
+
+def pytest_collection_finish(session):
+    """A module that read one of the fixture's real folders as it was imported stops the run."""
+    stray = real_paths_guard.since()
+    if stray:
+        pytest.exit("a module read a real path while the suite was being collected: %s"
+                    % real_paths_guard.describe(stray), returncode=3)
+
+
+@pytest.fixture(autouse=True)
+def no_test_reads_a_real_path():
+    """A test that was refused a real path fails, even when the code under test swallowed
+    the refusal. A test that means to be refused uses real_paths.expecting()."""
+    before = real_paths_guard.mark()
+    yield
+    stray = real_paths_guard.since(before)
+    if stray:
+        pytest.fail("the test read a real path the fixture names: %s"
+                    % real_paths_guard.describe(stray), pytrace=False)
+
+
+@pytest.fixture
+def real_paths():
+    """The guard itself, for a test that has to ask it something."""
+    return real_paths_guard
 
 
 @pytest.fixture(autouse=True)

@@ -276,10 +276,17 @@ def test_an_id_with_no_clone_is_still_strict_and_the_message_names_no_repository
     assert ("D:/elsewhere", "rev-list", "origin/master..feature/x") in origin.calls
 
 
-def test_blank_names_in_the_site_are_dropped(home, no_git):
+def test_blank_names_in_the_site_make_nothing_strict_and_say_so_once(home, no_git, capsys):
+    """A blank entry used to be dropped quietly. Site config now refuses a list that holds
+    one, in this section as in production.hosts, so the general rules run and one line says
+    the strict ones did not."""
     pin({"commit_text": {"strict_clones": ["", "  "], "strict_repo_ids": [" "]}}, home)
     assert hook.strict_site() == ((), ())
     assert check(commit(LOOSE_SUBJECT), "D:/anywhere") == ([], [])
+    err = capsys.readouterr().err.splitlines()
+    assert len(err) == 1, err
+    assert "commit_text.strict_clones must be a list of strings, found a list holding an " \
+           "empty string" in err[0]
 
 
 # --- a site that cannot be trusted ---------------------------------------------------------
@@ -315,10 +322,19 @@ def test_a_key_of_the_wrong_type_makes_nothing_strict_and_says_so_once(
     assert len(err) == 1 and "must be a list of strings" in err[0], err
 
 
-def test_a_null_key_is_the_same_as_a_missing_one(home, no_git, capsys):
+def test_a_null_key_is_a_key_of_the_wrong_type_and_a_missing_one_is_quiet(home, no_git, capsys):
+    """A null list used to read as a list that was left out. Site config now types the
+    keys of this section, a null is not a list, and the fallback says so. Leaving the key
+    out is still the quiet way to name no strict repository."""
     pin({"commit_text": {"strict_clones": None, "strict_repo_ids": None}}, home)
     assert hook.strict_site() == ((), ())
-    assert capsys.readouterr().err == ""
+    err = capsys.readouterr().err.splitlines()
+    assert len(err) == 1 and "commit_text.strict_clones must be a list of strings, found null" \
+        in err[0], err
+    for quiet in ({"commit_text": {}}, {}, {"commit_text": {"hook": True}}):
+        pin(quiet, home)
+        assert hook.strict_site() == ((), ())
+        assert capsys.readouterr().err == ""
 
 
 # --- the tone lint is found through site config --------------------------------------------

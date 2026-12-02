@@ -1,6 +1,6 @@
 """Install everything this repository holds into the user's .claude folder, in one run.
 
-    py -X utf8 <repo>/install.py [--site DIR] [--home DIR] [--dry-run] [--relink]
+    py -X utf8 <repo>/install.py [--site DIR | --no-site] [--home DIR] [--dry-run] [--relink]
 
 It works from any current directory. Where things go is asked of siteconfig, which answers
 from the home folder, and where they come from is the folder this file stands in. --home
@@ -37,6 +37,15 @@ Last, two settings entries a site may ask for: the tone lint after every file wr
 tone.hook is true, and the commit and pull request text check before every shell command
 when commit_text.hook is true. A machine with no site gets neither. An entry that is
 already there is left exactly as it is, whatever it points at.
+
+Two things stop a run that would leave the gate protecting less than it did. A real
+install, one with no --home, is refused from a linked git worktree, because the folder the
+installer stands in is recorded as the gate's own source and a worktree there left the
+main checkout unprotected. And a run with no --site is refused over an installed gate that
+has no site file, which is what a gate from before site files looks like, because it would
+swap a gate that knew its production hosts for one that knows none; --no-site says that is
+what is wanted. Both checks are the work installer's and are made here before anything is
+written, in a dry run too.
 
 Every check runs before the first write: the site, the settings file, the links and every
 target path. If one fails the run stops with nothing changed. A file that already holds
@@ -195,11 +204,9 @@ def _backups_of(path):
 
 
 def _put(source, target):
-    """Replace target with a copy of source, whole or not at all."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    staged = target.with_name(target.name + ".tmp")
-    shutil.copy2(source, staged)
-    os.replace(staged, target)
+    """Replace target with a copy of source, whole or not at all, and leave no staged file
+    behind when the copy fails."""
+    gate_installer.put_files([(source, target)])
 
 
 def _in_the_way(target):
@@ -249,7 +256,7 @@ def _check_settings_shape(data):
             "changed." % (siteconfig.settings_file(),))
 
 
-def _planned_site(site_folder):
+def _planned_site(site_folder, no_site=False):
     """The site file this run would write, as a dict, or an exit that says why it cannot.
 
     The checks are the work installer's own and are made here a first time because that
@@ -257,6 +264,7 @@ def _planned_site(site_folder):
     other targets have been looked at too.
     """
     target = siteconfig.site_file()
+    gate_installer.check_not_an_old_install(site_folder, no_site)
     if site_folder is None:
         if target.exists() and gate_installer._holds_more_than_install(target):
             raise SystemExit(
@@ -264,7 +272,8 @@ def _planned_site(site_folder):
                 "Installing without one would replace it with a file that names no "
                 "production hosts, which switches the gate's protection of them off. Pass "
                 "--site <dir> to install the site again. To go to an install with no site "
-                "on purpose, delete that file first. Nothing was changed." % (target,))
+                "on purpose, delete that file first and then install with --no-site. "
+                "Nothing was changed." % (target,))
         site = gate_installer.compose_site({})
     else:
         site = gate_installer.compose_site(gate_installer.read_site_folder(site_folder))
@@ -458,13 +467,14 @@ def _plan_commands():
                        "commands/%s" % name) for name in COMMANDS]
 
 
-def make_plan(site_folder, relink):
+def make_plan(site_folder, relink, no_site=False):
     """Everything the run would do, worked out without writing. Exits on a failed check."""
     plan = types.SimpleNamespace()
     plan.site_folder = None if site_folder is None else Path(site_folder).resolve()
     plan.settings = gate_installer.read_settings()
     _check_settings_shape(plan.settings)
-    plan.site = _planned_site(plan.site_folder)
+    plan.site = _planned_site(plan.site_folder, no_site)
+    plan.warnings = gate_installer.site_warnings(plan.site, plan.site_folder is not None)
     with _site_pinned(plan.site):
         try:
             asked = {row[0]: _asked(row[0]) for row in OPTIONAL}
@@ -578,6 +588,10 @@ def _apply_links(plan):
 
 
 def _apply_files(items):
+    """Retire, back up and copy one group of files. The copies of a group are staged
+    together and then moved into place, so a script is never left beside an older copy of
+    the module it imports because a later copy failed."""
+    pairs = []
     for item in items:
         if item.state == "retired":
             aside = _backup_path(item.target)
@@ -585,9 +599,10 @@ def _apply_files(items):
             item.backup = aside.name
         elif item.state == "replaced":
             item.backup = _backup(item.target).name
-            _put(item.source, item.target)
+            pairs.append((item.source, item.target))
         elif item.state == "created":
-            _put(item.source, item.target)
+            pairs.append((item.source, item.target))
+    gate_installer.put_files(pairs)
 
 
 def _apply_optional(plan):
@@ -601,10 +616,8 @@ def _apply_optional(plan):
     hooks = data.setdefault("hooks", {})
     for item in wanted:
         hooks.setdefault(item.event, []).append(item.block)
-    settings.parent.mkdir(parents=True, exist_ok=True)
-    staged = settings.with_name(settings.name + ".tmp")
-    staged.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(staged, settings)
+    gate_installer.write_text_whole(
+        settings, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     plan.settings = data
     plan.settings_written = True
 
@@ -634,10 +647,12 @@ def _tally(items, dry):
     return ", ".join("%d %s" % (counts[state], words[state]) for state in DONE if state in counts)
 
 
-def run(args):
-    plan = make_plan(args.site, args.relink)
+def run(args, worktree_note=None):
+    plan = make_plan(args.site, args.relink, args.no_site)
     items = items_of(plan)
     print("Installing %s into %s" % (ROOT, siteconfig.claude_dir()))
+    for line in ([worktree_note] if worktree_note else []) + plan.warnings:
+        print(line)
     refused = [item for item in items if item.state == "refused"]
     if refused:
         for item in refused:
@@ -676,9 +691,13 @@ def main(argv=None):
         prog="install.py",
         description="Install the gate, the skill links, the agents, the scripts and the "
                     "command into the user's .claude folder.")
-    parser.add_argument("--site", metavar="DIR",
-                        help="a folder holding site.json, and optionally house.md, agents "
-                             "and reference, installed as this machine's site")
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--site", metavar="DIR",
+                       help="a folder holding site.json, and optionally house.md, agents "
+                            "and reference, installed as this machine's site")
+    which.add_argument("--no-site", action="store_true",
+                       help="say that a machine with no production hosts is what is wanted, "
+                            "which an install over a gate with no site file has to be told")
     parser.add_argument("--home", metavar="DIR",
                         help="install against this home folder instead of the real one")
     parser.add_argument("--dry-run", action="store_true",
@@ -695,9 +714,12 @@ def main(argv=None):
         raise SystemExit("refusing to install into the real home folder from a test; "
                          "pass --home <dir>")
 
+    # A real install from a linked worktree stops here, before the home is looked at.
+    worktree_note = gate_installer.check_not_a_worktree(bool(args.home), ROOT)
+
     earlier = siteconfig.pin(home=Path(args.home).resolve()) if args.home else None
     try:
-        return run(args)
+        return run(args, worktree_note)
     finally:
         if earlier is not None:
             siteconfig.pin(**earlier)

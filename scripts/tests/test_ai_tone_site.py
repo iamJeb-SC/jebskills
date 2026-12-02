@@ -78,6 +78,26 @@ def labels(findings):
     return [(f[0], f[2]) for f in findings]
 
 
+@pytest.fixture
+def strict_checkout(tmp_path):
+    """A checkout of the strict repository under tmp, as a prefix that ends in a slash.
+
+    The folder has the name the company pin lists and a .git entry, which is what makes a
+    folder on disk a checkout, and it holds the helpers folder the integration test rule
+    reads its names from. The rules that read a checkout read this one, so no test here
+    opens a real checkout of that name, which exists on the machine the pin was written on
+    and nowhere else.
+    """
+    root = tmp_path / "Cornerstone"
+    helpers = root / "apps" / "hcrm" / "test" / "helpers"
+    helpers.mkdir(parents=True)
+    (root / ".git").write_text("gitdir: nowhere\n", encoding="utf-8")
+    (helpers / "errors.ts").write_text(
+        "export class RolledBack extends Error {}\nexport function onlyInThisCheckout() {}\n",
+        encoding="utf-8")
+    return str(root).replace("\\", "/") + "/"
+
+
 def hook_child(child, path, content, **kwargs):
     payload = {"tool_name": "Write", "tool_input": {"file_path": path, "content": content}}
     done = child([kwargs.pop("hook", HOOK)], stdin=json.dumps(payload), **kwargs)
@@ -88,15 +108,24 @@ def hook_child(child, path, content, **kwargs):
 # The key itself.
 
 
-def test_an_unknown_section_loads_untouched_from_a_pin_and_from_a_site_file(pin, tmp_path):
+def test_the_tone_section_loads_from_a_pin_and_from_a_site_file_and_is_checked(pin, tmp_path):
+    """tone used to be a section site config did not know, loaded untouched whatever it
+    held. It is a known section now, so its keys are closed and typed, and a section of a
+    site's own is what still loads untouched."""
     assert siteconfig.load()["tone"] == {"strict_repos": ["Cornerstone"]}
     assert siteconfig.get("tone.strict_repos", []) == ["Cornerstone"]
     target = tmp_path / "home" / ".claude" / "hooks" / "work"
     target.mkdir(parents=True)
-    (target / "site.json").write_text(json.dumps({"tone": {"strict_repos": ["Alpha", 3]}, "tracker": {"kind": "ado"}}), encoding="utf-8")
+    (target / "site.json").write_text(json.dumps({"tone": {"strict_repos": ["Alpha", "Beta"]}, "tracker": {"kind": "ado"}, "house": {"rules": ["a", 3]}}), encoding="utf-8")
     pin(site=None, home=tmp_path / "home")
-    assert siteconfig.get("tone.strict_repos", []) == ["Alpha", 3]
+    assert siteconfig.get("tone.strict_repos", []) == ["Alpha", "Beta"]
     assert siteconfig.get("tracker.kind") == "ado"
+    assert siteconfig.get("house.rules") == ["a", 3]
+    for wrong in ({"strict_repos": ["Alpha", 3]}, {"strict_repo": ["Alpha"]}):
+        (target / "site.json").write_text(json.dumps({"tone": wrong}), encoding="utf-8")
+        siteconfig.reload()
+        with pytest.raises(siteconfig.SiteConfigError):
+            siteconfig.get("tone.strict_repos", [])
 
 
 def test_the_hobby_default_is_no_strict_repo(pin, capsys):
@@ -112,15 +141,15 @@ def test_the_hobby_default_is_no_strict_repo(pin, capsys):
 
 
 @pytest.mark.parametrize("rel,mode,text", CASES, ids=[c[0] for c in CASES])
-def test_hobby_mode_gives_a_folder_with_the_company_name_only_the_general_findings(pin, rel, mode, text):
-    strict = ai_tone.scan_path(text, CS + rel, mode)
+def test_hobby_mode_gives_a_folder_with_the_company_name_only_the_general_findings(pin, strict_checkout, rel, mode, text):
+    strict = ai_tone.scan_path(text, strict_checkout + rel, mode)
     pin(site={})
-    hobby = ai_tone.scan_path(text, CS + rel, mode)
+    hobby = ai_tone.scan_path(text, strict_checkout + rel, mode)
     elsewhere = ai_tone.scan_path(text, OTHER + rel, mode)
     assert hobby == elsewhere, (hobby, elsewhere)
     assert hobby != strict, "the case does not tell the strict rules from the general ones"
-    assert ai_tone.doc_kind(CS + rel) is None
-    assert hook_run("Write", CS + rel, content=text) == hook_run("Write", OTHER + rel, content=text)
+    assert ai_tone.doc_kind(strict_checkout + rel) is None
+    assert hook_run("Write", strict_checkout + rel, content=text) == hook_run("Write", OTHER + rel, content=text)
 
 
 def test_hobby_mode_findings_named(pin):
@@ -210,7 +239,7 @@ def test_a_folder_on_disk_needs_a_git_entry(tmp_path):
 
 
 def test_other_names_get_the_same_anchoring(pin, company_site):
-    company_site["tone"]["strict_repos"] = ["Alpha", "Beta.Two", " ", ""]
+    company_site["tone"]["strict_repos"] = ["Alpha", "Beta.Two"]
     pin(site=company_site)
     assert ai_tone.strict_repos() == ("Alpha", "Beta.Two")
     for path in ("C:/x/Alpha/apps/a.ts", "C:/x/alpha-123/docs/a.md", "C:/x/ALPHA-ab-9/packages/a.ts", "C:/x/beta.two/apps/a.ts"):
@@ -221,14 +250,32 @@ def test_other_names_get_the_same_anchoring(pin, company_site):
     assert labels(ai_tone.scan_path(JSDOC, CS + "apps/a.ts", "code")) == [(WARN, GENERIC_JSDOC_LABEL)]
 
 
-def test_no_message_names_a_repository():
+def test_no_message_names_a_repository(strict_checkout):
     seen = 0
     for rel, mode, text in CASES:
-        for finding in ai_tone.scan_path(text, CS + rel, mode):
+        for finding in ai_tone.scan_path(text, strict_checkout + rel, mode):
             seen += 1
             assert "cornerstone" not in finding[2].lower(), finding
     assert seen >= len(CASES), seen
-    assert (BLOCK, STRICT_JSDOC_LABEL) in labels(ai_tone.scan_path(JSDOC, CS + "apps/hcrm/lib/thing.ts", "code"))
+    assert (BLOCK, STRICT_JSDOC_LABEL) in labels(ai_tone.scan_path(JSDOC, strict_checkout + "apps/hcrm/lib/thing.ts", "code"))
+
+
+def test_the_helper_names_come_from_the_checkout_being_linted(pin, strict_checkout):
+    """The integration test rule reads the names a test must not declare from the helpers
+    folder of the checkout the file is in. The two tests above used to reach that folder
+    in a real checkout, which answered by whatever it held that day."""
+    rel = "apps/hcrm/test/integration/a.integration.test.ts"
+    text = "function onlyInThisCheckout() {}\n"
+    assert "onlyInThisCheckout" in ai_tone._helper_names(strict_checkout + rel)
+    assert "RolledBack" in ai_tone._helper_names(strict_checkout + rel)
+    found = ai_tone.scan_path(text, strict_checkout + rel, "code")
+    assert any("onlyInThisCheckout" in finding[2] or "onlyInThisCheckout" in finding[3]
+               for finding in found), found
+    # A checkout of the same name with no helpers folder falls back to the built in names.
+    assert "onlyInThisCheckout" not in ai_tone._helper_names("D:/nowhere/Cornerstone/" + rel)
+    assert "RolledBack" in ai_tone._helper_names("D:/nowhere/Cornerstone/" + rel)
+    pin(site={})
+    assert ai_tone.scan_path(text, strict_checkout + rel, "code") == []
 
 
 # A site that cannot be read never stops the lint.
@@ -254,18 +301,24 @@ def test_a_damaged_site_file_through_the_hook_as_a_child_process(child, damaged_
     assert len(err.strip().splitlines()) == 1 and err.startswith(UNREADABLE), err
 
 
-@pytest.mark.parametrize("value", ["Cornerstone", 7, {"name": "Cornerstone"}, ["Cornerstone", 3]])
-def test_a_wrongly_typed_list_gives_no_strict_repo_and_says_so_once(pin, company_site, capsys, value):
+@pytest.mark.parametrize("value,found", [
+    ("Cornerstone", "a string"), (7, "a number"), ({"name": "Cornerstone"}, "an object"),
+    (["Cornerstone", 3], "a list holding a number"), (None, "null"),
+    (["Cornerstone", " ", ""], "a list holding a string of spaces only")])
+def test_a_wrongly_typed_list_gives_no_strict_repo_and_says_so_once(pin, company_site, capsys, value, found):
+    """The refusal is site config's own since it began checking this section, so the line
+    carries its wording. A null and a list with a blank name in it used to be quiet, the
+    one read as a list left out and the other with its blanks dropped; both are refused now."""
     company_site["tone"]["strict_repos"] = value
     pin(site=company_site)
     assert ai_tone.strict_repos() == ()
     assert not ai_tone.is_strict_repo(CS + "apps/x.ts")
     assert labels(ai_tone.scan_path(JSDOC, CS + "apps/x.ts", "code")) == [(WARN, GENERIC_JSDOC_LABEL)]
     err = capsys.readouterr().err
-    assert err == UNREADABLE + "tone.strict_repos must be a list of folder names\n", err
+    assert err == UNREADABLE + "the pinned site: tone.strict_repos must be a list of strings, found %s\n" % found, err
 
 
-@pytest.mark.parametrize("tone", [None, {}, {"strict_repos": None}, {"strict_repos": []}])
+@pytest.mark.parametrize("tone", [None, {}, {"strict_repos": []}, {"hook": True}])
 def test_a_site_that_names_no_strict_repo_is_quietly_not_strict(pin, company_site, capsys, tone):
     if tone is None:
         del company_site["tone"]

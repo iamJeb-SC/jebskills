@@ -710,9 +710,15 @@ class TestRealStoreGuard(GateCase):
 
     def test_writing_the_real_runs_directory_from_a_test_raises(self):
         run_record.RUNS_DIR = run_record.DEFAULT_ROOT / "runs"
-        with self.assertRaises(RuntimeError) as caught:
-            self.a_run(item=999998)
+        # start looks for another run in the same tree before it writes, and that lists the
+        # runs folder. The folder is the real one here, named only so that the fence has
+        # something to refuse, so the listing is answered for it and nothing real is read.
+        with mock.patch.object(run_record, "load_all", return_value=[]) as listed:
+            with self.assertRaises(RuntimeError) as caught:
+                self.a_run(item=999998)
         self.assertIn("test process", str(caught.exception))
+        self.assertIn(str(run_record.DEFAULT_ROOT / "runs"), str(caught.exception))
+        listed.assert_called()
 
     def test_clearing_the_real_marker_directory_from_a_test_raises(self):
         self.a_run()
@@ -1014,11 +1020,25 @@ class TestPreproductionWrites(GateCase):
 
     def stub_exec(self, refs, verdicts):
         """refs is what the catalog says the procedure references, verdicts maps schema.name
-        to the readers verdict."""
+        to the readers verdict.
+
+        Whether a reference is itself a procedure is asked of objects.csv, and that is a
+        catalog written here under tmp. It lists the procedure being run and nothing else,
+        so no reference is a procedure unless a test says so. The classifier used to open
+        the real catalog for this, which answered by whatever it held that day.
+        """
         def lookup(host, schema, name, cache_dir=None, deadline=None):
             verdict = verdicts.get("%s.%s" % (schema, name), "none")
             return {"verdict": verdict, "reason": "stub", "count": 0, "names": [],
                     "ran": True}
+        catalog = self.tmp / "catalog"
+        (catalog / "sdproddw").mkdir(parents=True, exist_ok=True)
+        (catalog / "sdproddw" / "objects.csv").write_text(
+            '"Target","SchemaName","ObjectName","ObjectType"\n'
+            '"sdproddw","stg","usp_Load","SQL_STORED_PROCEDURE"\n', encoding="utf-8")
+        own_catalog = mock.patch.object(action_class.readers, "CATALOG", catalog)
+        own_catalog.start()
+        self.addCleanup(own_catalog.stop)
         return (mock.patch.object(action_class.readers, "referenced", return_value=refs),
                 mock.patch.object(action_class.readers, "lookup", side_effect=lookup))
 
@@ -1027,6 +1047,9 @@ class TestPreproductionWrites(GateCase):
         refs, look = self.stub_exec([("stg", "a"), ("stg", "v")], {})
         with refs, look:
             self.assertEqual(self.decide(self.exec_command())[0], 0)
+            # The catalog that answered is the one under tmp.
+            self.assertTrue(action_class.readers.is_procedure("sdproddw", "stg", "usp_Load"))
+            self.assertFalse(action_class.readers.is_procedure("sdproddw", "stg", "a"))
         objects = [e["object"] for e in run_record.load(94268)["preprod_writes"]]
         self.assertEqual(sorted(objects), ["a", "usp_load", "v"])
 
@@ -2703,7 +2726,18 @@ class TestRoundFour(GateCase):
     def test_d7_a_note_about_a_git_alias_in_a_heredoc_is_not_a_push(self):
         self.a_run(protected=["master"])
         command = "cat > notes.md <<'EOF'\ngit lg shows the graph\nEOF"
-        self.assertEqual(self.run_cmd(command)[0], 0)
+        # The alias is answered here and not by git, which would read the configuration of
+        # whoever runs the suite. lg is an alias that does not push, the usual one.
+        with mock.patch.object(action_class, "_configured_alias",
+                               side_effect=lambda word, cwd=None:
+                               "log --graph --oneline" if word == "lg" else None) as asked:
+            self.assertEqual(self.run_cmd(command)[0], 0)
+            self.assertIn("lg", [call.args[0] for call in asked.call_args_list])
+        # The same line is a push once the alias is one, so the allow above was decided by
+        # what the alias holds and not by the line being skipped.
+        with mock.patch.object(action_class, "_configured_alias",
+                               side_effect=lambda word, cwd=None: "push origin master"):
+            self.assertEqual(self.run_cmd(command)[0], 2)
 
     # Defect 9. A url or a remote UNC path is never resolved.
     def test_d9_a_url_or_a_remote_share_is_never_resolved(self):
@@ -3109,11 +3143,29 @@ class TestFalsifierRoundTwoFence(GateCase):
             self.assertEqual(self.desk(command)[0], 2, command)
 
     def test_the_desk_keeps_running_its_ordinary_commands(self):
-        suite = "py -m pytest _Tooling/desk/tests/test_gate_prompt_words.py -q"
-        for command in ("py -c \"print(1)\"", "py %s/x.py" % self.B, "git status",
-                        "py -m pytest _Tooling/work/tests/test_gate_prompt.py -q"):
+        for command in ("py -c \"print(1)\"", "py %s/x.py" % self.B, "git status"):
             code, msg = self.desk(command)
             self.assertEqual(code, 0, (command, msg))
+        # The work suite is run from a checkout of its own under tmp, with the tooling roots
+        # rebound to it, so the test file the classifier opens is this one. It used to be
+        # the file of that name in the real checkout the fixture names. The body names the
+        # marker writers, as the real one does, which is what the suite allowance is for.
+        checkout = self.tmp / "checkout"
+        tests = checkout / "_Tooling" / "work" / "tests"
+        tests.mkdir(parents=True)
+        (tests / "test_gate_prompt.py").write_text(
+            "from hooks import gate_prompt\n\n\ndef test_the_word_is_handled():\n"
+            "    assert gate_prompt.handle({}) is not None\n", encoding="utf-8")
+        action_class.TOOLING_ROOTS = (checkout / "_Tooling" / "work",)
+        suite = "py -m pytest _Tooling/work/tests/test_gate_prompt.py -q"
+        code, msg = self.desk(suite, cwd=str(checkout))
+        self.assertEqual(code, 0, (suite, msg))
+        # The same file outside the suite's folder is code the desk may not run.
+        stray = self.tmp / "scr" / "test_gate_prompt.py"
+        stray.write_bytes((tests / "test_gate_prompt.py").read_bytes())
+        code, msg = self.desk("py -m pytest %s -q" % str(stray).replace("\\", "/"),
+                              cwd=str(checkout))
+        self.assertEqual(code, 2, msg)
 
     # 6 and 7. The ampersand stretch.
     def test_a_path_in_the_next_segment_is_not_read_as_the_runner_script(self):

@@ -6,7 +6,7 @@ measurement is not where anyone would look for it first, which is the whole reas
 module exists.
 
 Why the filter runs client-side. On 2026-09-02, `az repos policy list --repository-id
-ef7aac80-7756-44ae-8350-f70a669e3409` returned an empty list for a repository that has
+<the repository's id>` returned an empty list for a repository that has
 five real policy configurations, four of them enabled and blocking on refs/heads/master.
 The CLI's own underlying request, GET /<project>/_apis/policy/configurations with the
 scope set to that repository id with the dashes stripped, answered count 0 for the same
@@ -450,8 +450,8 @@ def _guid(text):
     """One repository GUID reduced to the form the comparison uses.
 
     Braces are stripped as well as whitespace and case, because Azure DevOps writes a
-    GUID both ways and a repositoryId of {ef7aac80-...} against a bare ef7aac80-... was
-    measured comparing unequal and returning no protected branches at all.
+    GUID both ways and a repositoryId written in braces against the same id written bare
+    was measured comparing unequal and returning no protected branches at all.
     """
     return str(text).strip().strip("{}").strip().lower()
 

@@ -45,11 +45,28 @@ name in any worktree, and when the tooling root is the checkout root it is work 
 directly inside a worktree named for the repository. An install with no
 --site refuses to replace a site file that holds more than an install section, because
 that would switch production protection off for a forgotten argument; the message says
-how to do either thing on purpose.
+how to do either thing on purpose. The install section also records the program a session
+runs as, and only when that program is not in the standard place under the home folder
+and the shell finds it somewhere else, which is how the gate comes to know it there.
+
+Three refusals keep an install from leaving the gate protecting less than it did. A real
+install, one with no --home, is not made from a linked git worktree, since the folder this
+file stands in is recorded as the gate's own source and a worktree recorded there left the
+main checkout's work and desk folders open to a run. An install with no --site is not made
+over an installed gate that has no site file, which is what a gate from before site files
+looks like: that gate carried its production hosts in its own code, and the one replacing
+it would know none. --no-site says a machine with no production hosts is what is wanted.
+And a site folder whose site.json writes a key twice is refused, because json keeps the
+last and the first may have been the production hosts. A site that has a tracker and names
+no production hosts is installed, with a line that starts warning: to say so.
 
 Backs up first, appends rather than replacing, and preserves the settings file's other
 top level keys and its non-ASCII content. A site file already there is backed up the same
-way before it is replaced.
+way before it is replaced. Every file a hook imports or a session reads is written whole:
+it is copied to a staged name beside its target and moved into place in one step, a group
+of files is staged entirely before any of them is moved, and a staged file is removed when
+the copy fails. That covers the modules and hook scripts, the site file, the copy of the
+site folder and the settings file.
 
 Deciding whether an entry already carries a script used to be a filename check, `script
 in json.dumps(e)`, which is true whether the entry's command points at the installed
@@ -70,6 +87,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -163,30 +181,98 @@ def entry(matcher, script):
     return block
 
 
+# os.replace on Windows fails with PermissionError while another process holds the target
+# open, which a hook does for a moment as it imports a module. A few short waits cover that.
+_REPLACE_ATTEMPTS = 6
+_REPLACE_WAIT = 0.05
+STAGED_SUFFIX = ".tmp"
+
+
+def _staged(target):
+    return target.with_name(target.name + STAGED_SUFFIX)
+
+
+def _discard(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _replace(staged, target):
+    """Move a staged file onto its target, waiting out a reader that has the target open."""
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            os.replace(staged, target)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS - 1:
+                raise
+            time.sleep(_REPLACE_WAIT * (attempt + 1))
+
+
+def put_files(pairs):
+    """Copy each (source, target) so that every target is wholly old or wholly new.
+
+    A hook imports these files while a session is running, and a copy made straight onto
+    the installed file could be read half written, or left half written by a failure. So
+    every file is first copied to a staged name beside its target, and only when all of
+    them are there is each moved into place, which replaces the target in one step. A
+    failure while copying leaves every target as it was. A failure while moving leaves
+    each target either as it was or replaced whole. No staged file is left behind either
+    way.
+    """
+    pairs = [(Path(source), Path(target)) for source, target in pairs]
+    staged = []
+    try:
+        for source, target in pairs:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            staged.append((_staged(target), target))
+            shutil.copy2(source, _staged(target))
+        for temp, target in staged:
+            _replace(temp, target)
+    finally:
+        for temp, _target in staged:
+            _discard(temp)
+
+
+def write_text_whole(target, text):
+    """Write a text file so that a reader sees the old one or the new one, never part of one."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = _staged(target)
+    try:
+        temp.write_text(text, encoding="utf-8")
+        _replace(temp, target)
+    finally:
+        _discard(temp)
+
+
 def copy_modules():
     """Copy siteconfig, the classifier, the run record module and the hooks into place.
 
     The installed folder sits outside any git working tree on purpose, so the installed
     copy cannot go stale or change out from under a session just because someone ran
     `git checkout` in the repository it was copied from. The relative layout is kept
-    identical to the repository's own, so the hooks' own imports need no change.
+    identical to the repository's own, so the hooks' own imports need no change. The
+    copy goes through put_files, so no installed file is ever half written.
     """
     target, target_hooks = installed(), installed_hooks()
-    target.mkdir(parents=True, exist_ok=True)
-    target_hooks.mkdir(parents=True, exist_ok=True)
-    copied = []
+    pairs, copied = [], []
     for name in MODULES:
         src = SOURCE / name
         if not src.exists():
             raise SystemExit("missing module: %s" % src)
-        shutil.copy2(src, target / name)
+        pairs.append((src, target / name))
         copied.append(name)
     for name in HOOK_PACKAGE_FILES:
         src = SOURCE_HOOKS / name
         if not src.exists():
             raise SystemExit("missing hook package file: %s" % src)
-        shutil.copy2(src, target_hooks / name)
+        pairs.append((src, target_hooks / name))
         copied.append("hooks/%s" % name)
+    target.mkdir(parents=True, exist_ok=True)
+    target_hooks.mkdir(parents=True, exist_ok=True)
+    put_files(pairs)
     return copied
 
 
@@ -205,14 +291,50 @@ def read_site_folder(folder):
     """The site a folder's site.json holds, as a dict, or an exit that says what is wrong."""
     source = Path(folder) / SITE_NAME
     try:
-        site = json.loads(source.read_text(encoding="utf-8-sig"))
+        # Read the way siteconfig reads the installed file, so a key written twice is
+        # refused here. json alone would keep the last of the two and install that.
+        site = json.loads(source.read_text(encoding="utf-8-sig"),
+                          object_pairs_hook=siteconfig._no_repeated_key)
     except FileNotFoundError:
         raise SystemExit("there is no %s in %s" % (SITE_NAME, folder))
+    except siteconfig._RepeatedKey as err:
+        raise SystemExit(
+            "%s names the key %r twice in one object, and only the last of the two would "
+            "be read, so which was meant cannot be told. Nothing was changed."
+            % (source, err.args[0]))
     except (OSError, UnicodeError, ValueError) as err:
         raise SystemExit("%s could not be read as JSON: %s" % (source, err))
     if not isinstance(site, dict):
         raise SystemExit("%s must hold a JSON object" % (source,))
     return site
+
+
+def _claude_on_path():
+    """Where the shell finds a program called claude, or None. The seam the tests stub."""
+    return shutil.which("claude")
+
+
+def claude_image_elsewhere():
+    """The Claude program's path when it is not where the gate looks by default, or None.
+
+    The gate tells a session from a run by the program the session runs as, which it takes
+    to be .local/bin/claude.exe under the home folder. That is right for the standard
+    install. Only when that file is not there, and the shell finds a claude that is an
+    .exe file somewhere else, is that path given back to be recorded as
+    install.claude_image. In every other case nothing is recorded: the standard file is
+    there, nothing called claude is found, or what is found is a script and not a program
+    a process could be running as.
+    """
+    standard = siteconfig.home() / ".local" / "bin" / "claude.exe"
+    if standard.exists():
+        return None
+    found = _claude_on_path()
+    if not found:
+        return None
+    path = Path(found)
+    if path.suffix.lower() != ".exe" or not path.is_file():
+        return None
+    return str(path)
 
 
 def compose_site(site):
@@ -225,8 +347,113 @@ def compose_site(site):
     # worktree. Asked once here, so the hooks never have to ask the filesystem.
     install["tooling_is_checkout"] = (TOOLING_ROOT / ".git").exists()
     install["python"] = python_command()
+    # A site folder may name the program itself, for one the shell does not find, and what
+    # it says is kept. Otherwise the key is written only when the program was found
+    # somewhere other than the standard place. Nothing is carried over from the site file
+    # of an earlier install, so a value never outlives the program it named.
+    if "claude_image" not in install:
+        elsewhere = claude_image_elsewhere()
+        if elsewhere:
+            install["claude_image"] = elsewhere
     composed["install"] = install
     return composed
+
+
+def worktree_main_checkout(folder):
+    """What a folder's .git file says about it: None for a folder that is not a linked
+    worktree, else the main checkout as a Path, or the gitdir text when that cannot be
+    worked out.
+
+    A clone has a .git folder. A linked worktree has a .git file holding one line,
+    gitdir: <main checkout>/.git/worktrees/<name>, and that line is all that is read here.
+    No git command is run.
+    """
+    marker = Path(folder) / ".git"
+    if not marker.is_file():
+        return None
+    try:
+        text = marker.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "a .git file that could not be read"
+    pointed = ""
+    for line in text.splitlines():
+        if line.strip().lower().startswith("gitdir:"):
+            pointed = line.split(":", 1)[1].strip()
+            break
+    if not pointed:
+        return "a .git file with no gitdir line"
+    gitdir = Path(pointed)
+    if not gitdir.is_absolute():
+        gitdir = Path(folder) / gitdir
+    if gitdir.parent.name.lower() == "worktrees" and gitdir.parent.parent.name.lower() == ".git":
+        return gitdir.parent.parent.parent
+    return pointed
+
+
+def check_not_a_worktree(home_given, folder=None):
+    """Stop a real install that is run from a linked worktree. Returns a line to print, or None.
+
+    The installer records the folder it stands in as the gate's own source. Run from a
+    worktree, it recorded the worktree, and the installed gate then protected the
+    worktree's work and desk folders and left the main checkout's open to a run. With
+    --home the run is a test or a rehearsal against a home nobody's sessions read, so it
+    goes ahead and says what it recorded.
+    """
+    folder = TOOLING_ROOT if folder is None else Path(folder)
+    main = worktree_main_checkout(folder)
+    if main is None:
+        return None
+    if isinstance(main, Path):
+        where = "a git worktree of %s" % (main,)
+        # The command comes last and has no full stop after it, so it can be copied whole.
+        instead = ("Run the installer from the main checkout instead: "
+                   "py -X utf8 %s" % (main / "install.py",))
+    else:
+        where = "not a main checkout: its .git is a file (%s)" % (main,)
+        instead = "Run the installer from the main checkout instead."
+    if home_given:
+        return ("note: the tooling root recorded here, %s, is %s. Without --home this run "
+                "stops, because a real install has to come from the main checkout."
+                % (folder, where))
+    raise SystemExit(
+        "%s is %s. An install from here would record this folder as the gate's own source, "
+        "and the gate would then protect its work and desk folders and leave the main "
+        "checkout's unprotected. Nothing was changed. %s" % (folder, where, instead))
+
+
+def check_not_an_old_install(site_folder, no_site):
+    """Stop an install with no --site over a gate that has no site file. Returns nothing.
+
+    A gate from before site files carried its production hosts in its own code. The
+    installed folder then holds action_class.py and no site.json, and an install with no
+    --site would replace that gate with one that reads its hosts from a site file holding
+    none, with exit 0 and nobody told. A home with nothing installed is a fresh machine
+    and is not stopped, and neither is one whose site file is already there.
+    """
+    if site_folder is not None or no_site:
+        return
+    if (installed() / "action_class.py").exists() and not siteconfig.site_file().exists():
+        raise SystemExit(
+            "%s holds an installed gate and no site file beside it, which is what a gate "
+            "from before site files looks like. That gate carried its production hosts in "
+            "its own code, and this run names no --site, so the gate it installs would "
+            "protect no production host at all. Pass --site <folder> to give this machine "
+            "its site. If a machine with no production hosts really is what is wanted, "
+            "pass --no-site. Nothing was changed." % (installed(),))
+
+
+def site_warnings(site, site_given):
+    """Lines to print about a site that was given and looks unfinished. Never a refusal."""
+    if not site_given:
+        return []
+    merged = siteconfig._merge(siteconfig.DEFAULTS, site)
+    kind = str(merged["tracker"]["kind"] or "none").strip().lower()
+    if kind != "none" and not merged["production"]["hosts"]:
+        return ["warning: this site has a tracker (%s) and names no production hosts, so "
+                "the gate will protect no host. If the machine has production hosts, add "
+                "them to production.hosts in the site folder's site.json and install again."
+                % (kind,)]
+    return []
 
 
 def _checked(site):
@@ -267,7 +494,7 @@ def write_site(site_folder):
                 "replace it with a file that names no production hosts, which switches "
                 "the gate's protection of them off. Pass --site <dir> to install a site "
                 "again. To go to an install with no site on purpose, delete that file "
-                "first. Nothing was changed." % (target,))
+                "first and then install with --no-site. Nothing was changed." % (target,))
         site = compose_site({})
     else:
         site = compose_site(read_site_folder(site_folder))
@@ -275,9 +502,7 @@ def write_site(site_folder):
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
         lines.append("backed up the site file to %s" % _backup(target).name)
-    staged = target.with_name(target.name + ".tmp")
-    staged.write_text(json.dumps(site, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(staged, target)
+    write_text_whole(target, json.dumps(site, indent=2, ensure_ascii=False) + "\n")
     lines.append("wrote %s%s" % (target, "" if site_folder is not None
                                  else ", holding the install section only"))
     if site_folder is not None:
@@ -288,18 +513,29 @@ def write_site(site_folder):
 
 
 def copy_site_folder(folder, target):
-    """Copy everything in a site folder but site.json and the additions notes."""
-    copied = []
+    """Copy everything in a site folder but site.json and the additions notes.
+
+    The house rules, the reference notes and the agent definitions are read by a session
+    while it runs, so each file goes through put_files and is never seen half written.
+    """
+    copied, pairs = [], []
     for item in sorted(folder.iterdir()):
         if item.name == SITE_NAME or fnmatch.fnmatch(item.name, ADDITIONS_PATTERN):
             continue
-        target.mkdir(parents=True, exist_ok=True)
         if item.is_dir():
-            shutil.copytree(item, target / item.name, dirs_exist_ok=True)
+            for source in sorted(item.rglob("*")):
+                if source.is_dir():
+                    (target / source.relative_to(folder)).mkdir(parents=True, exist_ok=True)
+                else:
+                    pairs.append((source, target / source.relative_to(folder)))
+            (target / item.name).mkdir(parents=True, exist_ok=True)
             copied.append(item.name + "/")
         else:
-            shutil.copy2(item, target / item.name)
+            pairs.append((item, target / item.name))
             copied.append(item.name)
+    if copied:
+        target.mkdir(parents=True, exist_ok=True)
+    put_files(pairs)
     return copied
 
 
@@ -393,8 +629,9 @@ def install(data):
         found["command"] = hook_command(script)
         print("repointed %s to the installed copy" % script)
 
-    settings.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-                        encoding="utf-8")
+    # Whole or not at all: the harness reads this file for every session, and a settings
+    # file cut short by a failed write would lose every hook on the machine.
+    write_text_whole(settings, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
     back = json.loads(settings.read_text(encoding="utf-8"))
     print("\ntop level keys preserved: %d before, %d after"
@@ -419,9 +656,13 @@ def main(argv=None):
         prog="install_hooks.py",
         description="Install the /work hooks into the user settings and write the site "
                     "file they read.")
-    parser.add_argument("--site", metavar="DIR",
-                        help="a folder holding site.json, installed as the site file; "
-                             "everything else in it is copied to the installed site folder")
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--site", metavar="DIR",
+                       help="a folder holding site.json, installed as the site file; "
+                            "everything else in it is copied to the installed site folder")
+    which.add_argument("--no-site", action="store_true",
+                       help="say that a machine with no production hosts is what is wanted, "
+                            "which an install over a gate with no site file has to be told")
     parser.add_argument("--home", metavar="DIR",
                         help="install against this home folder instead of the real one")
     args = parser.parse_args(argv)
@@ -432,11 +673,15 @@ def main(argv=None):
         # A test that forgot --home would install into the real profile of whoever ran it.
         raise SystemExit("refusing to install into the real home folder from a test; "
                          "pass --home <dir>")
+    # Before the home is looked at or anything is written. A real install from a worktree
+    # stops here.
+    worktree_note = check_not_a_worktree(bool(args.home))
 
     earlier = siteconfig.pin(home=Path(args.home).resolve()) if args.home else None
     try:
         # The site file first: a site that cannot be installed stops here, before the
         # settings file or the installed copy has been touched.
+        check_not_an_old_install(args.site, args.no_site)
         data = read_settings()
         site_lines = write_site(args.site)
         install(data)
@@ -447,6 +692,10 @@ def main(argv=None):
         print("site: tracker %s, %d production host(s), tooling root %s"
               % (site["tracker"]["kind"], len(site["production"]["hosts"]),
                  site["install"]["tooling_root"]))
+        if worktree_note:
+            print(worktree_note)
+        for line in site_warnings(site, args.site is not None):
+            print(line)
     finally:
         if earlier is not None:
             siteconfig.pin(**earlier)

@@ -104,3 +104,17 @@ def launcher(tmp_path, monkeypatch):
     path.write_bytes(b"")
     monkeypatch.setenv("LOCALAPPDATA", str(local))
     return path
+
+
+@pytest.fixture(autouse=True)
+def session_program(monkeypatch):
+    """The installer asks the shell where the session program is, and records it when it is
+    not in the standard place under the home. What the shell says depends on the machine,
+    so here it finds none and no install records one unless the test sets one. Returns a
+    function that sets what the shell finds."""
+    found = {"path": None}
+    monkeypatch.setattr(installer.gate_installer, "_claude_on_path", lambda: found["path"])
+
+    def find(path):
+        found["path"] = None if path is None else str(path)
+    return find

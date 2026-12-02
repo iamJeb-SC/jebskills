@@ -16,6 +16,8 @@ from pathlib import Path
 
 import siteconfig
 
+from . import real_paths_guard
+
 WORK = Path(__file__).resolve().parent.parent
 HOOKS = WORK / "hooks"
 
@@ -52,7 +54,13 @@ def child_env(pin, home, **extra):
                  "CLAUDE_CODE_SESSION_ID"):
         env.pop(name, None)
     env[siteconfig.PIN_ENV] = str(pin)
-    env[siteconfig.TEST_ENV] = "work/tests pinned child (call)"
+    # The test that started the child when there is one, so that what the child's guard
+    # refuses can be traced to it.
+    env[siteconfig.TEST_ENV] = (os.environ.get(siteconfig.TEST_ENV)
+                                or "work/tests pinned child (call)")
+    # PYTHONPATH was dropped above with whatever the caller's shell had put in it. The
+    # guard's folder goes back on, so the child cannot read the fixture's real folders.
+    real_paths_guard.with_guard(env)
     env["USERPROFILE"] = str(home)
     env["HOME"] = str(home)
     env.update({key: str(value) for key, value in extra.items()})

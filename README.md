@@ -48,7 +48,7 @@ py -X utf8 <repo>/install.py --site <site folder>
 
 The folder must hold `site.json`. The installer adds the `install` section to it and writes the result to `hooks/work/site.json`. Everything else in the folder is copied to `hooks/work/site`, and three names there mean something. `house.md` is the house rules the desk adds to every brief it writes. `agents/recon.md` and `agents/falsifier.md`, when present, are installed in place of the generic agent definitions. `reference/` holds notes the skill text points a session at. Files named `site.<anything>.additions.json` are notes for whoever keeps the folder and are not installed.
 
-Once a machine has a site, run the installer with `--site` every time. A run with no `--site` on a machine whose site file holds more than the `install` section is refused, because it would replace the site with one that names no production hosts.
+Once a machine has a site, run the installer with `--site` every time. A run with no `--site` on a machine whose site file holds more than the `install` section is refused, because it would replace the site with one that names no production hosts. A run with no `--site` over an installed gate that has no site file at all, which is what a gate from before site files looks like, is refused for the same reason, until `--site` gives the machine its site or `--no-site` says it has none. A real install is also refused from a linked git worktree, since the folder the installer stands in is recorded as the gate's own source; run it from the main checkout.
 
 A damaged site file is never read as a machine with no site. The gate refuses and says which file to repair, and the other hooks say what is wrong and step aside. Running the installer again with `--site` writes the file afresh.
 
@@ -82,8 +82,9 @@ Every key is optional. The third column is what the code uses when the key is mi
 | `install.tooling_root` | text | written by the installer | The folder that holds `desk` and `work`, which the gate protects as its own source. Leave it out of a site folder. |
 | `install.tooling_is_checkout` | true or false | written by the installer | Whether that folder is itself a git checkout. When it is, the gate also protects `work` and `desk` in a worktree of it, a sibling folder whose name starts with the checkout's name and a hyphen or a dot. Leave it out of a site folder. |
 | `install.python` | text | written by the installer | The Python the hook commands are started with. Leave it out of a site folder. |
+| `install.claude_image` | text or null | not set, which means `<home>/.local/bin/claude.exe` | The program a Claude session runs as, which is how the gate tells a session from a run it started. The installer writes it only when that standard file is missing and the shell finds a `claude` that is an `.exe` file somewhere else. Set it in a site folder only for a program the shell does not find; until it names the program, the desk on such a machine is refused as if it were a run. |
 
-A site may add keys of its own. A key the code does not know is carried into the installed file as it is.
+A site may add sections of its own. A section the code does not know is carried into the installed file as it is. Inside the sections in the table every key is checked, so a key the section does not take, a value of the wrong type, a blank entry in a list, a section name in the wrong case or a key written twice is refused and never read as a setting that was left out.
 
 ### An example
 

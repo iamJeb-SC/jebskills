@@ -7,10 +7,13 @@ the reason this file may hold them: everything under tests keeps its company str
 """
 
 import ast
+import os
 import re
 from pathlib import Path
 
 import pytest
+
+from . import real_paths_guard
 
 WORK = Path(__file__).resolve().parent.parent
 SKILL = WORK / "SKILL.md"
@@ -19,8 +22,11 @@ REFERENCE = sorted((WORK / "reference").glob("*.md"))
 MODULES = [WORK / "ado_read.py", WORK / "ado_write.py", WORK / "tracker.py"]
 SKILL_TEXT = [SKILL] + PROFILES + REFERENCE
 
-# Where the company keeps its own site folder on the work machine. It exists nowhere else.
+# Where the company keeps its own site folder on the work machine. It exists nowhere else,
+# and it sits in a checkout the real paths guard keeps every test out of, so the one test
+# that reads it runs only when SITE_FOLDER_ENV names the site folder to read.
 SITE_REFERENCE = Path("C:/Git/PowerBI/_Tooling/jebskills-site/reference")
+SITE_FOLDER_ENV = "WORK_TEST_SITE_FOLDER"
 
 # What SKILL.md weighed, with the CRLF line ends a checkout gives it on Windows, before the
 # tracker moved to site config. It may not grow past that.
@@ -137,15 +143,32 @@ def test_a_site_reference_is_never_a_file_in_this_package():
 
 
 def test_every_site_reference_exists_in_the_company_site_folder():
-    if not SITE_REFERENCE.is_dir():
-        pytest.skip("this machine has no company site folder at %s" % SITE_REFERENCE)
+    """Skips unless WORK_TEST_SITE_FOLDER names the company's site folder.
+
+    That folder is not part of this repository, and where it sits on the work machine the
+    real paths guard refuses every read, so left alone this skips on every machine. To run
+    it, set the variable to the site folder, for example the jebskills-site folder beside
+    the old tooling. The test then reads one file there, reference/repositories.md, which
+    is the one file the guard lets through, and only for this read.
+    """
+    named = os.environ.get(SITE_FOLDER_ENV)
+    if not named:
+        reference = SITE_REFERENCE
+        if real_paths_guard.refuses(reference) or not reference.is_dir():
+            pytest.skip("the company site folder cannot be read from a test; set %s to the "
+                        "folder to check it" % SITE_FOLDER_ENV)
+    else:
+        reference = Path(named) / "reference"
+        assert reference.is_dir(), "%s names %s, which has no reference folder" % (
+            SITE_FOLDER_ENV, named)
     for name in sorted(site_references()):
-        assert (SITE_REFERENCE / name).is_file(), name
+        assert (reference / name).is_file(), name
     # repositories.md is the way in to the one site reference the skill cannot name,
     # because its file name is itself on the identifier list.
-    way_in = read(SITE_REFERENCE / "repositories.md")
+    with real_paths_guard.allowing(reference / "repositories.md"):
+        way_in = read(reference / "repositories.md")
     assert "`cornerstone.md`" in way_in
-    assert (SITE_REFERENCE / "cornerstone.md").is_file()
+    assert (reference / "cornerstone.md").is_file()
 
 
 def door_table():
