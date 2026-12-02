@@ -798,6 +798,11 @@ class TestFalsifierGaps(unittest.TestCase):
         # This file quotes sdproddw and CREATE as fixture text. Reading it as a deploy
         # meant the gate refused to let its own tests be run while it was being built.
         work = str(Path(action_class.__file__).parent)
+        # The suite pins the fixture's tooling root, and the clone it runs from can stand
+        # anywhere, so the folder it does stand in is made a tooling root for this test.
+        roots = action_class.TOOLING_ROOTS
+        action_class.TOOLING_ROOTS = (Path(work),) + tuple(roots)
+        self.addCleanup(setattr, action_class, "TOOLING_ROOTS", roots)
         self.assertIsNone(action_class.classify(
             "Bash", {"command": "py -X utf8 -m pytest tests/test_action_class.py -q"}, work))
         self.assertIsNone(action_class.classify(

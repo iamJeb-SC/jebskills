@@ -1,5 +1,12 @@
 """Shared fixtures for the work suite.
 
+The site config is pinned first, before any module of the package is imported. Every module
+works its home folder, its tooling root and its production hosts out of siteconfig when it
+is imported, and the literals in this suite assume the values in site_fixture.json, so the
+pin is what makes the suite give the same answers under any user name and from any clone.
+The same file is named in JEBSKILLS_SITE_PIN, so a hook a test starts as a child process
+reads the fixture too and never the home folder of whoever runs the suite.
+
 The structural fence on the binding and declaration writers refuses any caller that belongs
 to a live run, by session id or by the session process. The suite runs under Jon's own
 session process, and its fixtures start records that carry that same process id, so left
@@ -8,9 +15,21 @@ This patches the check to say no for every test. The tests of the fence itself r
 function from run_record._real_caller_owns_a_run.
 """
 
+import json
+import os
+from pathlib import Path
+
 import pytest
 
-import run_record
+import siteconfig
+
+FIXTURE_FILE = Path(__file__).resolve().parent / "site_fixture.json"
+FIXTURE = json.loads(FIXTURE_FILE.read_text(encoding="utf-8"))
+
+siteconfig.pin(site=FIXTURE["site"], home=FIXTURE["home"])
+os.environ[siteconfig.PIN_ENV] = str(FIXTURE_FILE)
+
+import run_record  # noqa: E402
 
 # Kept on the module itself, so a test reads the real function and not the patched one.
 run_record._real_caller_owns_a_run = run_record.caller_owns_a_run
