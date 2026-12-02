@@ -6,6 +6,12 @@ No framework, so the file runs under -I with nothing installed. Each test_* func
 asserts and raises on failure; the runner prints pass and fail counts and exits 1 on
 any failure. Fixtures that read the Cornerstone checkout are skipped, and counted as
 skipped, when that checkout is not present.
+
+The site is pinned before ai_tone is imported, so the result does not depend on the
+machine, the user name or an installed site file. The pin is the fixture both suites use,
+work/tests/site_fixture.json, plus the one key this lint reads, tone.strict_repos. A hook
+or a script started as a child process is pinned through CHILD_ENV, which names a pin file
+written to a temp folder.
 """
 
 import io
@@ -18,7 +24,23 @@ import tempfile
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+WORK = os.path.normpath(os.path.join(HERE, os.pardir, "work"))
 sys.path.insert(0, HERE)
+sys.path.insert(0, WORK)
+
+import siteconfig  # noqa: E402
+
+with open(os.path.join(WORK, "tests", "site_fixture.json"), "r", encoding="utf-8") as _fh:
+    FIXTURE = json.load(_fh)
+SITE = dict(FIXTURE["site"], tone={"strict_repos": ["Cornerstone"]})
+siteconfig.pin(site=SITE, home=FIXTURE["home"])
+
+# siteconfig honours JEBSKILLS_SITE_PIN only while PYTEST_CURRENT_TEST is set too.
+PIN_DIR = tempfile.mkdtemp(prefix="tone-test-pin-")
+PIN_FILE = os.path.join(PIN_DIR, "pin.json")
+with open(PIN_FILE, "w", encoding="utf-8") as _fh:
+    json.dump({"home": FIXTURE["home"], "site": SITE}, _fh)
+CHILD_ENV = dict(os.environ, JEBSKILLS_SITE_PIN=PIN_FILE, PYTEST_CURRENT_TEST="ai_tone_test.py")
 
 import ai_tone  # noqa: E402
 import ai_tone_hook  # noqa: E402
@@ -173,7 +195,9 @@ def test_tmdl_description_lines_are_not_comments():
     tmdl = "table Sales\n\t/// Rows per AB#95073 feed, task 95073\n\tcolumn Amount\n\t// story 95073 comment\n"
     comments = ai_tone.extract_comments(tmdl, ".tmdl")
     assert [c[3] for c in comments] == ["// story 95073 comment"], comments
-    f = ai_tone.scan_code(tmdl, CS + "model/Sales.tmdl")
+    # Under apps, one of the repo's top-level folders, so the path reads as inside the
+    # repo on a machine that has no checkout of it to look at.
+    f = ai_tone.scan_code(tmdl, CS + "apps/model/Sales.tmdl")
     assert len([x for x in f if "work item id" in x[2]]) == 1, f
 
 
@@ -279,13 +303,13 @@ def test_cornerstone_detection_is_anchored():
         "C:/Git/Other/apps/x.ts",
     ]
     for p in yes:
-        assert ai_tone.is_cornerstone(p), p
+        assert ai_tone.is_strict_repo(p), p
     for p in no:
-        assert not ai_tone.is_cornerstone(p), p
+        assert not ai_tone.is_strict_repo(p), p
     root = tempfile.mkdtemp(prefix="cornerstone")
     os.makedirs(os.path.join(root, "docs"))
     bare = os.path.join(root, "docs", "x.md")
-    assert not ai_tone.is_cornerstone(bare), bare
+    assert not ai_tone.is_strict_repo(bare), bare
     shutil.rmtree(root, ignore_errors=True)
 
 
@@ -442,7 +466,7 @@ def test_adr_edit_lints_the_file_on_disk():
     root = fake_repo()
     path = os.path.join(root, "docs", "decisions", "0099-t.md")
     os.makedirs(os.path.dirname(path))
-    assert ai_tone.is_cornerstone(path), path
+    assert ai_tone.is_strict_repo(path), path
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(adr(560))
     grew = hook_run("Edit", path, old_string="word1", new_string="word1 and two more")
@@ -545,7 +569,7 @@ def test_hook_blocks_sql_task_header_and_passes_clean_tsx():
 def test_hook_as_subprocess_matches_settings_command():
     content = "/**\n * doc\n */\nconst a = 1;\n"
     payload = {"tool_name": "Write", "tool_input": {"file_path": CS + "apps/hcrm/lib/a.ts", "content": content}}
-    proc = subprocess.run([sys.executable, "-X", "utf8", os.path.join(HERE, "ai_tone_hook.py")], input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8")
+    proc = subprocess.run([sys.executable, "-X", "utf8", os.path.join(HERE, "ai_tone_hook.py")], input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", env=CHILD_ENV)
     assert proc.returncode == 0, proc
     assert json.loads(proc.stdout)["decision"] == "block", proc.stdout
 
@@ -556,7 +580,7 @@ def test_cli_applies_path_rules():
     os.makedirs(os.path.dirname(path))
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("/**\n * doc\n */\nconst a = 1;\n")
-    proc = subprocess.run([sys.executable, "-X", "utf8", "-I", os.path.join(HERE, "ai_tone.py"), path], capture_output=True, text=True, encoding="utf-8")
+    proc = subprocess.run([sys.executable, "-X", "utf8", "-I", os.path.join(HERE, "ai_tone.py"), path], capture_output=True, text=True, encoding="utf-8", env=CHILD_ENV)
     assert proc.returncode == 1 and "JSDoc block in a test file" in proc.stdout, proc
     shutil.rmtree(root, ignore_errors=True)
 
@@ -642,7 +666,7 @@ def test_ado_note_vocabulary_list():
 def test_ado_note_subprocess_lint_only_exit_code():
     proc = subprocess.run(
         [sys.executable, "-X", "utf8", "-I", os.path.join(HERE, "ado_note.py"), "--id", "1", "--text", THIRTY, "--lint-only"],
-        capture_output=True, text=True, encoding="utf-8",
+        capture_output=True, text=True, encoding="utf-8", env=CHILD_ENV,
     )
     assert proc.returncode == 1 and "refusing to post" in proc.stderr, proc
 
@@ -663,6 +687,7 @@ def main():
             continue
         passed += 1
         print("ok    %s" % name)
+    shutil.rmtree(PIN_DIR, ignore_errors=True)
     print("\n%d passed, %d failed, %d skipped" % (passed, failed, len(SKIPPED)))
     return 1 if failed else 0
 

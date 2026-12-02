@@ -7,12 +7,54 @@ enforced on both paths at once.
 Severity BLOCK means the text is wrong and must be rewritten. Severity WARN means the
 phrase is usually a tell but has legitimate technical uses, so it is surfaced for a
 judgement call rather than rejected outright.
+
+Most rules read the text alone and apply everywhere. A stricter set for comments and
+short documents applies only inside the repositories the site file names in
+tone.strict_repos. A machine with no site file names none, so there only the general
+rules run.
 """
 
+import os
 import re
+import sys
 
 BLOCK = "BLOCK"
 WARN = "WARN"
+
+
+def _load_siteconfig():
+    """The site config module, or None when it is not installed beside this script.
+
+    A process that has already imported it, the gate or a pinned test, keeps the one it
+    has and its path is left alone. Otherwise the module is not on the path. The
+    installed copy sits in hooks/work beside the scripts folder and the repository copy
+    in work beside it, so those two are tried in that order and the first that holds
+    siteconfig.py is put on the path and imported.
+    """
+    if "siteconfig" in sys.modules:
+        return sys.modules["siteconfig"]
+    here = os.path.dirname(os.path.abspath(__file__))
+    for parts in (("hooks", "work"), ("work",)):
+        folder = os.path.normpath(os.path.join(here, os.pardir, *parts))
+        if os.path.isfile(os.path.join(folder, "siteconfig.py")):
+            if folder not in sys.path:
+                sys.path.insert(0, folder)
+            import siteconfig
+
+            return siteconfig
+    return None
+
+
+# A lint that dies stops every file write on the machine, so nothing about the site is
+# allowed to raise here. With no site config beside the script the general rules run and
+# no repository is strict. A site config that is there and cannot be imported is treated
+# the same way, and _site_unreadable says so once.
+try:
+    _siteconfig = _load_siteconfig()
+    _SITE_PROBLEM = None
+except Exception as exc:  # noqa: BLE001
+    _siteconfig = None
+    _SITE_PROBLEM = "siteconfig.py could not be imported: %s" % (exc,)
 
 # Punctuation and typography that never belongs in written work here.
 TYPOGRAPHY = [
@@ -331,19 +373,67 @@ def format_findings(findings, where):
 # ---------------------------------------------------------------------------
 # Path-aware rules. Everything above reads the text alone; the rules below also
 # need the file's extension, its location, and sometimes the file on disk.
-# They were added for the Cornerstone repo, whose team keeps comments out of
-# code and ADRs short, and every one of them is additive: scan() is untouched.
+# They were added for a repository whose team keeps comments out of code and
+# ADRs short, and every one of them is additive: scan() is untouched. Which
+# repositories they apply to is the site's to say, in tone.strict_repos, and a
+# repository named there is called a strict repo below.
 # ---------------------------------------------------------------------------
 
-# The repo is detected from its path segment: the checkout itself, or a worktree named
-# Cornerstone-<digits> or Cornerstone-ab-<anything> (C:/Git/.worktrees/Cornerstone-ab-95073).
-# A folder that merely shares the name, such as PowerBI/docs/cornerstone, carries no .git,
-# which is_cornerstone checks when the folder exists on disk.
-CORNERSTONE_SEGMENT = re.compile(
-    r"[\\/]cornerstone(?:-\d+|-ab-[^\\/]+)?[\\/]", re.IGNORECASE
-)
+# A strict repo is detected from its path segment: the checkout itself, or a worktree
+# named <name>-<digits> or <name>-ab-<anything>. A folder that merely shares the name,
+# such as a docs folder inside some other repository, carries no .git, which
+# is_strict_repo checks when the folder exists on disk.
+STRICT_SEGMENT_TAIL = r"(?:-\d+|-ab-[^\\/]+)?[\\/]"
 
-CORNERSTONE_TOP_LEVEL = {"apps", "packages", "docs", "scripts", ".claude", ".vscode", ".github", ".local", "node_modules"}
+STRICT_TOP_LEVEL = {"apps", "packages", "docs", "scripts", ".claude", ".vscode", ".github", ".local", "node_modules"}
+
+_SITE_WARNED = False
+_SEGMENTS = {}
+
+
+def _site_unreadable(why):
+    """No strict repos, said once per process on stderr, for a site that cannot be read."""
+    global _SITE_WARNED
+    if not _SITE_WARNED:
+        _SITE_WARNED = True
+        sys.stderr.write(
+            "ai_tone: the site file could not be read, so no repository got the strict "
+            "rules and only the general rules ran: %s\n" % " ".join(str(why).split())
+        )
+    return ()
+
+
+def strict_repos():
+    """The folder names of the repositories the strict rules apply to, from the site file.
+
+    Empty with no site file, which is the hobby install. A site file that is there and
+    damaged also gives none, with one line on stderr, because the general rules must
+    still run and a lint that raised here would stop every write on the machine.
+    """
+    if _siteconfig is None:
+        return _site_unreadable(_SITE_PROBLEM) if _SITE_PROBLEM else ()
+    try:
+        names = _siteconfig.get("tone.strict_repos", [])
+    except Exception as exc:  # noqa: BLE001
+        return _site_unreadable(exc)
+    if names is None:
+        return ()
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        return _site_unreadable("tone.strict_repos must be a list of folder names")
+    return tuple(n.strip() for n in names if n.strip())
+
+
+def _strict_segment(names):
+    """The pattern that finds a strict repo's folder in a path, or None with no names."""
+    if not names:
+        return None
+    rx = _SEGMENTS.get(names)
+    if rx is None:
+        rx = _SEGMENTS[names] = re.compile(
+            r"[\\/](?:%s)%s" % ("|".join(re.escape(n) for n in names), STRICT_SEGMENT_TAIL),
+            re.IGNORECASE,
+        )
+    return rx
 
 WORK_ITEM_REF = re.compile(
     r"(?<![\w#])(?:AB#|(?:task|bug|story|work\s+item)\s*#?\s*)(\d{5,6})\b",
@@ -408,27 +498,26 @@ INTEGRATION_HELPER_NAMES = {
 }
 
 
-def is_cornerstone(path):
-    """True when the path is inside the Cornerstone checkout or one of its worktrees.
+def is_strict_repo(path):
+    """True when the path is inside a strict repo's checkout or one of its worktrees.
 
     A matching segment whose folder exists on disk must hold a .git entry (a directory
     for the checkout, a file for a worktree). A folder that does not exist cannot be
     checked, so the segment after it must be one of the repo's top-level folders.
     """
-    import os
-
-    root = cornerstone_root(path)
+    root = strict_repo_root(path)
     if root is None:
         return False
     if os.path.isdir(root):
         return os.path.exists(os.path.join(root, ".git"))
     rest = _path_parts(path[len(root):])
-    return bool(rest) and rest[0] in CORNERSTONE_TOP_LEVEL
+    return bool(rest) and rest[0] in STRICT_TOP_LEVEL
 
 
-def cornerstone_root(path):
-    """The checkout root the path sits under, or None outside Cornerstone."""
-    m = CORNERSTONE_SEGMENT.search(path or "")
+def strict_repo_root(path):
+    """The checkout root the path sits under, or None outside every strict repo."""
+    rx = _strict_segment(strict_repos())
+    m = rx.search(path or "") if rx else None
     if not m:
         return None
     return path[: m.end() - 1]
@@ -549,7 +638,7 @@ def _is_test_path(parts):
 
 
 def _helper_names(path):
-    root = cornerstone_root(path)
+    root = strict_repo_root(path)
     names = set(INTEGRATION_HELPER_NAMES)
     if not root:
         return names
@@ -580,7 +669,7 @@ def scan_code(text, path, tool="Write", old_text=None):
     findings = []
     parts = _path_parts(path)
     ext = os.path.splitext(parts[-1])[1] if parts else ""
-    in_repo = is_cornerstone(path)
+    in_repo = is_strict_repo(path)
     comments = extract_comments(text, ext)
     lines = text.split("\n")
 
@@ -605,7 +694,7 @@ def scan_code(text, path, tool="Write", old_text=None):
             elif in_repo and _under(parts, "packages", "ui-next"):
                 pass
             elif in_repo:
-                add(BLOCK, first, "JSDoc block; the default is no comment, JSDoc included (Cornerstone CLAUDE.md, docs/standards/comments.md)")
+                add(BLOCK, first, "JSDoc block; the default is no comment, JSDoc included (this repository's CLAUDE.md, docs/standards/comments.md)")
             else:
                 add(WARN, first, "JSDoc block; check it carries something the signature cannot")
         if _is_directive(body) or not in_repo:
@@ -665,8 +754,8 @@ def body_words(text):
 
 
 def doc_kind(path):
-    """adr, howto, or None, for a Cornerstone markdown file."""
-    if not is_cornerstone(path):
+    """adr, howto, or None, for a markdown file in a strict repo."""
+    if not is_strict_repo(path):
         return None
     parts = _path_parts(path)
     if not parts or not parts[-1].endswith((".md", ".markdown")):
@@ -681,7 +770,7 @@ def doc_kind(path):
 
 
 def scan_doc(text, path, added_words=None, added_text="", old_text=""):
-    """Length and heading caps for Cornerstone ADRs and how-to guides.
+    """Length and heading caps for a strict repo's ADRs and how-to guides.
 
     On a Write, added_words is None and every finding that fires is a BLOCK. On an
     Edit the hook passes the whole file from disk plus the words the edit added; an
@@ -775,7 +864,7 @@ def scan_path(text, path, mode, tool="Write", old_text=None, disk_text=None):
     import os
 
     ext = os.path.splitext((path or "").lower())[1]
-    if mode == "code" and ext in COMMENT_ONLY_PROSE and is_cornerstone(path):
+    if mode == "code" and ext in COMMENT_ONLY_PROSE and is_strict_repo(path):
         # Typography reads the comments only, since strings and JSX text are product
         # copy; an authorship claim or a tool name is caught wherever it sits.
         findings = list(scan(comments_only(text, ext), mode=mode))
