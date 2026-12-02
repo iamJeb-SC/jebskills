@@ -60,6 +60,51 @@ def test_the_production_gate_denies_every_call_on_a_damaged_site(damaged, payloa
     assert done.stdout == ""
 
 
+@pytest.mark.parametrize("databases", [["main"], "main", {"prodhost": 5}, None],
+                         ids=["a list", "a string", "a number inside", "null"])
+def test_a_key_the_classifier_adds_is_checked_too_and_denies_when_it_is_wrong(
+        tmp_path, databases):
+    # production.preprod_databases is not one of the keys siteconfig checks, so the
+    # classifier checks it, and a wrong one has to refuse the same way.
+    home = tmp_path / "home"
+    home.mkdir()
+    site = {"production": {"hosts": ["prodhost"], "preprod_hosts": ["prodhost"],
+                           "preprod_databases": databases}}
+    pin = pinned.write_pin(tmp_path, site, home)
+    done = pinned.run_hook("gate_production.py", pin, home, SQL)
+    assert done.returncode == 2, done.stderr
+    assert done.stderr.startswith("Denied: the site config is damaged: "), done.stderr
+    assert "production.preprod_databases must be an object of strings" in done.stderr
+    said_the_same_thing(done.stderr, str(pinned.site_file_under(home)))
+    imported = pinned.run_code("import action_class\nprint('imported')\n", pin, home)
+    assert imported.returncode != 0 and "SiteConfigError" in imported.stderr
+
+
+def test_a_database_named_for_a_host_is_the_one_a_use_may_not_leave(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    site = {"production": {"hosts": ["prodhost", "other"], "preprod_hosts": ["PRODHOST"],
+                           "preprod_databases": {"ProdHost": "Warehouse"}}}
+    pin = pinned.write_pin(tmp_path, site, home)
+    code = """
+import json
+import action_class as a
+print("RESULT " + json.dumps({
+    "databases": a.PREPROD_DATABASES, "pattern": a._USE_OTHER.pattern,
+    "stays": a.mutated_objects("use warehouse; update stg.t set a = 1")[1],
+    "leaves": a.mutated_objects("use prodhost; update stg.t set a = 1")[1],
+    "three_part": a.mutated_objects("update warehouse.stg.t set a = 1")[1],
+    "other_three_part": a.mutated_objects("update prodhost.stg.t set a = 1")[1],
+    "given": a.mutated_objects("use elsewhere; update stg.t set a = 1", ("elsewhere",))[1],
+}))
+"""
+    seen = pinned.result_of(pinned.run_code(code, pin, home))
+    assert seen["databases"] == {"prodhost": "warehouse"}
+    assert seen["pattern"] == r"\buse\s+\[?\"?(?!warehouse\b)\w"
+    assert seen["stays"] is True and seen["three_part"] is True and seen["given"] is True
+    assert seen["leaves"] is False and seen["other_three_part"] is False
+
+
 def test_the_prompt_hook_does_not_fail_and_says_so_to_jon_and_to_the_model(damaged):
     pin, home, named = damaged
     done = pinned.run_hook("gate_prompt.py", pin, home,
