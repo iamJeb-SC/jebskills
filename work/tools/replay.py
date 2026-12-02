@@ -330,6 +330,18 @@ def report(calls, found, notes, seconds, rows):
     lines.append("same decision, different message: %d" % len(found["message"]))
     if found["missing"]:
         lines.append("commands one tree gave no answer for: %d" % len(found["missing"]))
+    # The same findings in counts, by what changed into what, ahead of the commands.
+    moves = {}
+    for item in found["class"]:
+        key = "class %s -> %s" % (item["old"], item["new"])
+        moves[key] = moves.get(key, 0) + 1
+    for kind in ("tighter", "looser"):
+        for item in found[kind]:
+            key = "%s in the %s session, class %s -> %s" % (
+                kind, item["context"], item["old_class"], item["new_class"])
+            moves[key] = moves.get(key, 0) + 1
+    for key in sorted(moves):
+        lines.append("  %d x %s" % (moves[key], key))
     for kind in ("tighter", "looser"):
         for item in found[kind]:
             lines.append("")

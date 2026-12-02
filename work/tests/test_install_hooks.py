@@ -251,6 +251,18 @@ def test_a_site_that_cannot_be_installed_stops_before_anything_is_written(
     assert not profile(home).exists()
 
 
+@pytest.mark.parametrize("text", ["{", "[]"], ids=["not json", "a list"])
+def test_a_settings_file_that_does_not_parse_stops_the_install_before_any_write(
+        home, tmp_path, text):
+    profile(home).mkdir()
+    (profile(home) / "settings.json").write_text(text, encoding="utf-8")
+    with pytest.raises(SystemExit) as stopped:
+        install(home, site_folder(tmp_path))
+    assert "nothing was installed" in str(stopped.value)
+    assert [path.name for path in profile(home).iterdir()] == ["settings.json"]
+    assert (profile(home) / "settings.json").read_text(encoding="utf-8") == text
+
+
 def test_a_site_folder_with_no_site_file_or_that_is_not_a_folder_is_refused(home, tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()

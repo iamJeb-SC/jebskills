@@ -328,11 +328,33 @@ def _find_entry(existing, script):
     return None
 
 
-def install():
-    """The whole install against whatever home siteconfig answers with."""
+def read_settings():
+    """The settings file as a dict, or None when the profile has never had one.
+
+    Read before anything is written, so a settings file that does not parse stops the
+    install with the site file and the installed copy still as they were.
+    """
     settings = siteconfig.settings_file()
-    if settings.exists():
+    if not settings.exists():
+        return None
+    try:
         data = json.loads(settings.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError) as err:
+        raise SystemExit("%s could not be read as JSON, so nothing was installed: %s"
+                         % (settings, err))
+    if not isinstance(data, dict):
+        raise SystemExit("%s does not hold a JSON object, so nothing was installed"
+                         % (settings,))
+    return data
+
+
+def install(data):
+    """Copy the modules and wire the entries, against whatever home siteconfig answers with.
+
+    data is what read_settings returned.
+    """
+    settings = siteconfig.settings_file()
+    if data is not None:
         print("backed up to %s" % _backup(settings).name)
     else:
         # A profile that has never had a settings file, which is what a fresh machine is.
@@ -405,8 +427,9 @@ def main(argv=None):
     try:
         # The site file first: a site that cannot be installed stops here, before the
         # settings file or the installed copy has been touched.
+        data = read_settings()
         site_lines = write_site(args.site)
-        install()
+        install(data)
         for line in site_lines:
             print(line)
         siteconfig.reload()
