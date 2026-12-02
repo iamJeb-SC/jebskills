@@ -24,6 +24,11 @@ no siteconfig module carries its values as literals and is run as it is.
     replay.py corpus.jsonl --old <tree> --new <tree> --new-pin work/tests/site_fixture.json
     replay.py corpus.jsonl --old <tree> --new <tree> --new-pin hobby --home <home>
 
+When the change being proved moves something on disk, the new tree has to be asked about
+the commands as they would be typed after the move. --new-corpus FILE gives the new tree a
+second corpus, line for line the same calls as the first with their paths rewritten, and
+each command is then compared with its own rewritten self.
+
 The report file holds commands as they were typed, so --report is refused inside a git
 checkout, the same as the corpus is.
 """
@@ -270,30 +275,35 @@ def _pin_file(named, home, scratch, label):
     return path
 
 
-def compare(calls, old, new):
-    """What differs between the two trees, as lists of findings."""
+def compare(calls, old, new, new_calls=None):
+    """What differs between the two trees, as lists of findings.
+
+    new_calls is the corpus the new tree was given when it is not the same one. A finding
+    then carries the command as the new tree saw it as well, under new_command.
+    """
     found = {"tighter": [], "looser": [], "class": [], "message": [], "missing": []}
     for index, call in enumerate(calls):
         before, after = old.get(index), new.get(index)
+        seen = {"i": index, "command": call["command"], "cwd": call["cwd"]}
+        if new_calls is not None and (new_calls[index]["command"] != call["command"]
+                                      or new_calls[index]["cwd"] != call["cwd"]):
+            seen["new_command"] = new_calls[index]["command"]
+            seen["new_cwd"] = new_calls[index]["cwd"]
         if before is None or after is None:
-            found["missing"].append({"i": index, "command": call["command"]})
+            found["missing"].append(seen)
             continue
         if before["class"] != after["class"]:
-            found["class"].append({"i": index, "command": call["command"], "cwd": call["cwd"],
-                                   "old": before["class"], "new": after["class"]})
+            found["class"].append(dict(seen, old=before["class"], new=after["class"]))
         for name in CONTEXTS:
             was, now = before[name], after[name]
             if was[0] == now[0]:
                 if was[1] != now[1]:
-                    found["message"].append({"i": index, "context": name,
-                                             "command": call["command"],
-                                             "old": was[1], "new": now[1]})
+                    found["message"].append(dict(seen, context=name, old=was[1], new=now[1]))
                 continue
             kind = "tighter" if (was[0] == 0 and now[0] != 0) else (
                 "looser" if (was[0] != 0 and now[0] == 0) else "tighter")
-            found[kind].append({"i": index, "context": name, "command": call["command"],
-                                "cwd": call["cwd"], "old": was, "new": now,
-                                "old_class": before["class"], "new_class": after["class"]})
+            found[kind].append(dict(seen, context=name, old=was, new=now,
+                                    old_class=before["class"], new_class=after["class"]))
     return found
 
 
@@ -348,6 +358,9 @@ def report(calls, found, notes, seconds, rows):
             lines.append("%s in the %s session, command %d: %s"
                          % (kind.upper(), item["context"], item["i"], _short(item["command"])))
             lines.append("  cwd %s" % item["cwd"])
+            if "new_command" in item:
+                lines.append("  as the new tree was given it, in %s: %s"
+                             % (item["new_cwd"], _short(item["new_command"])))
             lines.append("  old: %s %s (class %s)" % (item["old"][0], _short(item["old"][1]),
                                                      item["old_class"]))
             lines.append("  new: %s %s (class %s)" % (item["new"][0], _short(item["new"][1]),
@@ -381,6 +394,9 @@ def main(argv=None):
     parser.add_argument("--lookups", choices=("real", "none", "unmeasured"), default="real",
                         help="how a catalog lookup answers: the real catalog script, or every "
                              "object given the one verdict; default real")
+    parser.add_argument("--new-corpus",
+                        help="a second corpus for the new tree, the same calls line for line "
+                             "with their paths rewritten; default the one corpus for both")
     parser.add_argument("--report", help="write every finding as JSON here; never in a checkout")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     for hidden in ("--tree", "--shard", "--results", "--store", "--pin"):
@@ -399,35 +415,48 @@ def main(argv=None):
     calls = read_corpus(args.corpus, args.limit)
     if not calls:
         raise SystemExit("the corpus at %s holds no shell command" % (args.corpus,))
+    new_calls = read_corpus(args.new_corpus, args.limit) if args.new_corpus else None
+    if new_calls is not None and len(new_calls) != len(calls):
+        raise SystemExit("the two corpora have to hold the same calls line for line, and one "
+                         "holds %d and the other %d" % (len(calls), len(new_calls)))
+    corpora = {"old": calls, "new": calls if new_calls is None else new_calls}
     trees = {"old": work_folder(args.old), "new": work_folder(args.new)}
     home = Path(args.home) if args.home else Path.home()
     jobs = max(1, min(args.jobs, len(calls)))
     scratch = Path(tempfile.mkdtemp(prefix="work-replay-"))
     started = time.perf_counter()
     try:
-        shards = []
-        for number in range(jobs):
-            shard = scratch / ("shard-%d.jsonl" % number)
-            with open(shard, "w", encoding="utf-8", newline="\n") as handle:
-                for index in range(number, len(calls), jobs):
-                    handle.write(json.dumps(dict(calls[index], i=index)) + "\n")
-            shards.append(shard)
+        shards = {}
+        for label, given in corpora.items():
+            shards[label] = []
+            for number in range(jobs):
+                shard = scratch / ("%s-shard-%d.jsonl" % (label, number))
+                with open(shard, "w", encoding="utf-8", newline="\n") as handle:
+                    for index in range(number, len(given), jobs):
+                        handle.write(json.dumps(dict(given[index], i=index)) + "\n")
+                shards[label].append(shard)
         pins = {"old": _pin_file(args.old_pin, home, scratch, "old"),
                 "new": _pin_file(args.new_pin, home, scratch, "new")}
-        running = {label: _start_children(label, trees[label], pins[label], shards, scratch,
-                                          args.lookups)
+        running = {label: _start_children(label, trees[label], pins[label], shards[label],
+                                          scratch, args.lookups)
                    for label in ("old", "new")}
         rows, notes = {}, []
         for label in ("old", "new"):
             rows[label], said = _collect(label, running[label], scratch)
             notes.extend((label, note) for note in said)
-        found = compare(calls, rows["old"], rows["new"])
+        if new_calls is not None:
+            moved = sum(1 for was, now in zip(calls, new_calls) if was != now)
+            notes.append(("new", "given its own corpus, in which %d of the %d calls differ"
+                          % (moved, len(calls))))
+        found = compare(calls, rows["old"], rows["new"], new_calls)
         print(report(calls, found, notes, time.perf_counter() - started, rows))
         if args.report:
             Path(args.report).parent.mkdir(parents=True, exist_ok=True)
             Path(args.report).write_text(json.dumps(
                 {"commands": len(calls), "old": str(trees["old"]), "new": str(trees["new"]),
-                 "notes": notes, "found": found}, indent=1), encoding="utf-8")
+                 "notes": notes, "answered": {label: _spread(rows[label])
+                                              for label in ("old", "new")},
+                 "found": found}, indent=1), encoding="utf-8")
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     changed = found["tighter"] or found["looser"] or found["class"] or found["missing"]

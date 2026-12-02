@@ -81,6 +81,9 @@ try:
     import action_class  # noqa: E402
     import run_record  # noqa: E402
     MARKER_DIR = siteconfig.state_root() / "markers"
+    # What kind of tracker this install has. Branch policies belong to Azure DevOps, so the
+    # push rule reads differently on an install with none.
+    TRACKER_KIND = str(siteconfig.get("tracker.kind") or "none").strip().lower()
 except siteconfig.SiteConfigError as _site_error:
     # Imported by anything else, the error is the importer's to see. Run as the hook it is
     # a refusal: an exception here would exit 1, which the harness reads as a hook that
@@ -897,6 +900,73 @@ def _comp_matches(pattern, name):
     return fnmatch.fnmatchcase(name, pattern)
 
 
+def _glob_tokens(pattern):
+    """A glob pattern as its tokens: *, ?, a bracketed class, or one literal character."""
+    tokens, at = [], 0
+    while at < len(pattern):
+        char = pattern[at]
+        if char == "[":
+            close = pattern.find("]", at + 2 if pattern[at + 1:at + 2] in ("!", "]") else at + 1)
+            if close > at:
+                tokens.append(pattern[at:close + 1])
+                at = close + 1
+                continue
+        tokens.append(char)
+        at += 1
+    return tokens
+
+
+def _glob_reaches(pattern, start):
+    """Whether some name the glob pattern matches begins with start.
+
+    A worktree of the tooling repository is named for it and then anything, so the question
+    a glob has to answer is whether it can get as far as the name and its hyphen or dot.
+    What it wants after that does not matter, since any rest of a pattern matches something.
+    """
+    tokens = _glob_tokens(pattern)
+
+    def with_empty_stars(states):
+        out, pending = set(states), list(states)
+        while pending:
+            at = pending.pop()
+            if at < len(tokens) and tokens[at] == "*" and at + 1 not in out:
+                out.add(at + 1)
+                pending.append(at + 1)
+        return out
+
+    states = with_empty_stars({0})
+    for char in start:
+        following = set()
+        for at in states:
+            if at >= len(tokens):
+                continue
+            token = tokens[at]
+            if token == "*":
+                following.add(at)
+            elif token == "?" or token == char or (
+                    len(token) > 1 and fnmatch.fnmatchcase(char, token)):
+                following.add(at + 1)
+        states = with_empty_stars(following)
+        if not states:
+            return False
+    return True
+
+
+def _could_be_tooling_folder(component):
+    """Whether a path component, which may hold a glob, could name the folder that holds work
+    and desk: the tooling root's own name, or under a checkout root a worktree named for it."""
+    name = action_class.TOOLING_NAME.lower()
+    if not name:
+        return False
+    if _comp_matches(component, name):
+        return True
+    if not action_class.TOOLING_IS_CHECKOUT:
+        return False
+    if not _has_glob(component):
+        return action_class.is_tooling_folder_name(component)
+    return any(_glob_reaches(component, name + mark) for mark in "-.")
+
+
 def _glob_protected(word, cwd):
     """Why a word that holds a glob character could match a protected path, or an empty string:
     the pattern is compared component by component with the tooling roots, the desk root, the
@@ -917,9 +987,9 @@ def _glob_protected(word, cwd):
             return action_class.DESK_TOOLING_LABEL
     for at in range(len(comps) - 1):
         first, second = comps[at], comps[at + 1]
-        for shape, why in ((action_class.TOOLING_SHAPE, action_class.WORK_TOOLING_LABEL),
-                           (action_class.DESK_TOOLING_SHAPE, action_class.DESK_TOOLING_LABEL)):
-            if (shape and _comp_matches(first, shape[0]) and _comp_matches(second, shape[1])
+        for leaf, why in (("work", action_class.WORK_TOOLING_LABEL),
+                          ("desk", action_class.DESK_TOOLING_LABEL)):
+            if (_could_be_tooling_folder(first) and _comp_matches(second, leaf)
                     and not (_has_glob(first) and _has_glob(second))):
                 return why
     last = comps[-1]
@@ -1086,6 +1156,8 @@ def _push_decision(command, rec, cwd=None):
                    "destination branch explicitly, as in git push origin "
                    "ab/<item>-<slug>.")
     protected = rec.get("protected_branches")
+    if TRACKER_KIND != "ado":
+        return _push_without_a_tracker(destinations, rec, protected)
     if protected is None:
         default = _default_branch(rec)
         if not default:
@@ -1119,6 +1191,47 @@ def _push_decision(command, rec, cwd=None):
                    "lands on it by push. Open a pull request with the work item linked "
                    "and a squash merge, and stop there. There is no approval word for "
                    "this one." % ", ".join(hit))
+    return 0, ""
+
+
+def _push_without_a_tracker(destinations, rec, protected):
+    """The push rule on an install with no tracker, where no branch policy exists to measure.
+
+    The one rule left is the house one: a run does not push the repository's default
+    branch. policy.protected_branches answers with that branch from the local repository,
+    so a record that measured holds it and every other branch goes. A record that never
+    measured is held to a branch named for the run, as it is with a tracker, and when the
+    default branch cannot be told at all nothing goes. What differs from the tracker rule
+    is only the words: nothing here tells anyone to wait for a policy read or to open a
+    pull request against a tracker that is not there, and the way out, setting the remote
+    head, is said in the denial.
+    """
+    item = rec.get("item")
+    if protected is None:
+        default = _default_branch(rec)
+        if not default:
+            return 2, ("Denied: this run does not know which branch is the repository's "
+                       "default, which is the one branch it may not push, so no push can be "
+                       "allowed. Set the remote head with git remote set-head origin -a and "
+                       "then call run_record.refresh_policy(%s)." % item)
+        if default.lower() in destinations:
+            return 2, ("Denied: %s is the repository's default branch, and a run does not "
+                       "push it. Push the run's own branch and merge it yourself. There is "
+                       "no approval word for this one." % default)
+        stray = [d for d in destinations if not _named_for_the_run(d, item)]
+        if stray:
+            return 2, ("Denied: this run has not recorded the repository's default branch, "
+                       "so it may push only a branch carrying its own key, %s, and %s does "
+                       "not. Call run_record.refresh_policy(%s) to record it, after git remote "
+                       "set-head origin -a if the remote head is not set."
+                       % (item, ", ".join(stray), item))
+        return 0, ""
+    hit = [d for d in destinations if d in {b.lower() for b in protected}]
+    if hit:
+        return 2, ("Denied: %s is the repository's default branch, or one this run recorded "
+                   "as protected, and a run does not push it. Push the run's own branch and "
+                   "merge it yourself. There is no approval word for this one."
+                   % ", ".join(hit))
     return 0, ""
 
 
@@ -1457,7 +1570,9 @@ def _module_argument(parts):
 
 
 # The two suites by the folder names they run through: the tooling root's own name, then
-# work or desk, then tests. Empty when no tooling root is recorded.
+# work or desk, then tests. Empty when no tooling root is recorded. These are the main
+# checkout's own; action_class.runs_through_tooling is what decides, and under a checkout
+# root it takes a worktree named for the repository as well.
 _TOOLING_SHAPES = tuple(shape for shape in (action_class.TOOLING_SHAPE,
                                             action_class.DESK_TOOLING_SHAPE) if shape)
 _SUITE_SHAPES = tuple(shape + ("tests",) for shape in _TOOLING_SHAPES)
@@ -1512,7 +1627,7 @@ def _only_the_test_suites(parts, cwd):
                 word.split("::")[0], cwd).parts]
         except (OSError, ValueError):
             return False
-        if any(tuple(pieces[i:i + 2]) in _TOOLING_SHAPES for i in range(len(pieces))):
+        if action_class.runs_through_tooling(pieces):
             tooling.append(pieces)
         else:
             # A test file outside the two suites is code the run wrote, run from the tooling.
@@ -1520,8 +1635,7 @@ def _only_the_test_suites(parts, cwd):
     # Only words inside a work or desk tooling tree count, and every one has to be a suite.
     if not tooling:
         return False
-    return all(any(tuple(pieces[i:i + 3]) in _SUITE_SHAPES for i in range(len(pieces)))
-               for pieces in tooling)
+    return all(action_class.runs_through_tooling(pieces, then=("tests",)) for pieces in tooling)
 
 
 _PYTEST_VALUE_OPTIONS = ("--basetemp", "--rootdir", "--confcutdir", "-c", "-o", "--junitxml",
@@ -1650,11 +1764,7 @@ def _is_gate_hook_file(path):
         folder = os.path.normcase(folder)
         if real == folder or real.startswith(folder + os.sep):
             return True
-    if action_class.TOOLING_SHAPE is None:
-        return False
-    pieces = real.split(os.sep)
-    return any(tuple(pieces[i:i + 3]) == action_class.TOOLING_SHAPE + ("hooks",)
-               for i in range(len(pieces) - 2))
+    return action_class.runs_through_tooling(real.split(os.sep), ("work",), ("hooks",))
 
 
 def _read_for_writers(path, label, worktree, cwd=""):
@@ -2162,10 +2272,14 @@ _WRITES_A_FILE = re.compile(
 # The tooling root's own name as a pattern, lower case, or nothing when no root is recorded.
 # Both patterns below are matched without regard to case, and with a root named _Tooling
 # they are character for character what they were when the name was written into them.
+# Under a checkout root the folder may be a worktree named for the repository, so the name
+# may run on after a hyphen or a dot to the next separator before work or desk follows.
 _TOOLING_WORD = re.escape(action_class.TOOLING_NAME.lower())
+_TOOLING_FOLDER = _TOOLING_WORD + (r"(?:[-.][^\\/\s'\"]*)?" if action_class.TOOLING_IS_CHECKOUT
+                                   else "")
 _PROTECTED_FRAGMENT = re.compile(
     r"settings(?:\.local)?\.json|"
-    + (_TOOLING_WORD + r"[\\/]+(?:work|desk)|" if _TOOLING_WORD else "")
+    + (_TOOLING_FOLDER + r"[\\/]+(?:work|desk)|" if _TOOLING_WORD else "")
     + r"\.claude[\\/]+hooks|hooks[\\/]+work"
     r"|site-packages|sitecustomize|usercustomize|\.pth\b|state[\\/]+work"
     r"|preproduction\.json|concern-bindings\.json|desk-sessions\.json|software[\\/]+python"
@@ -3213,8 +3327,8 @@ def _decide(payload, item=None):
                 return 2, ("Denied: that path resolves inside %sthe desk's own "
                            "code, which holds the wrappers the desk runs. Neither a run nor "
                            "the desk builds it."
-                           % ("%s\\desk, " % action_class.TOOLING_NAME
-                              if action_class.TOOLING_NAME else ""))
+                           % ("%s, " % action_class.DESK_TOOLING_WHERE
+                              if action_class.DESK_TOOLING_WHERE else ""))
             if action_class.under_tooling_dir(target, cwd):
                 return 2, ("Denied: that path resolves inside %s, the repository checkout "
                            "or its installed copy. A run cannot change its own gate."

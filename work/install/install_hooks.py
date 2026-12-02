@@ -38,7 +38,11 @@ site folder, except the site.*.additions.json files, which are notes for whoever
 site.json and are not installed. With no --site the file holds the install section alone,
 which is the hobby install: no tracker, no production hosts, no catalog. The install
 section records the folder that holds desk and work, which is what the gate protects as
-its own source, and the Python the hook commands are started with. An install with no
+its own source, whether that folder is itself the root of a git checkout, and the Python
+the hook commands are started with. The checkout question decides how a worktree copy of
+the tooling is recognised: inside a larger repository it is a folder of the tooling root's
+name in any worktree, and when the tooling root is the checkout root it is work and desk
+directly inside a worktree named for the repository. An install with no
 --site refuses to replace a site file that holds more than an install section, because
 that would switch production protection off for a forgotten argument; the message says
 how to do either thing on purpose.
@@ -214,6 +218,9 @@ def compose_site(site):
     install = composed.get("install")
     install = dict(install) if isinstance(install, dict) else {}
     install["tooling_root"] = str(TOOLING_ROOT)
+    # A checkout root has a .git entry of its own, a folder in a clone and a file in a
+    # worktree. Asked once here, so the hooks never have to ask the filesystem.
+    install["tooling_is_checkout"] = (TOOLING_ROOT / ".git").exists()
     install["python"] = python_command()
     composed["install"] = install
     return composed

@@ -788,6 +788,31 @@ def _refuse_stale(entry, err):
             "every branch as protected." % (err, entry.get("measured")))
 
 
+# What a run or its owner reads when an install with no tracker cannot tell which branch
+# is the default one. The fix is a single git command, so the text says it.
+NO_REMOTE_HEAD = ("this install has no tracker, so the one branch a run may not push is the "
+                  "repository's default branch, and refs/remotes/origin/HEAD does not say "
+                  "which that is in %s. Set it with git remote set-head origin -a and then "
+                  "call run_record.refresh_policy again.")
+
+
+def _without_a_tracker(repo_path):
+    """The protected branches of a repository on an install with no tracker.
+
+    With no Azure DevOps there is no branch policy to read, and the rule that is left is
+    the house one: a run does not push the default branch. So the answer is that one
+    branch, read from the local repository as whatever refs/remotes/origin/HEAD points
+    at. Nothing here touches the network and az is never started. When the ref is missing
+    the default branch is not known, and that is PolicyUnknown, which a caller treats as
+    protected, with a message that says how to set it.
+    """
+    found = default_branch(repo_path)
+    if not found:
+        raise PolicyUnknown(NO_REMOTE_HEAD % (repo_path,))
+    LAST_READ.update(source="local-git", repo_path=str(repo_path), default_branch=found)
+    return [found]
+
+
 def protected_branches(repo_path, refresh=False):
     """Sorted branch short names in this repository that carry a blocking policy.
 
@@ -804,16 +829,12 @@ def protected_branches(repo_path, refresh=False):
     PolicyUnknown, and a caller treats that as protected. So does a repository carrying a
     prefix scoped policy, whose branch set cannot be written as a list of names.
 
-    An install whose site file names no Azure DevOps tracker has no branch policy to read.
-    It raises PolicyUnknown before git or az is asked anything, so a run there stores no
-    list, and the gate then lets it push only a branch named for the run and refuses its
-    default branch.
+    An install whose site file names no Azure DevOps tracker has no branch policy to read,
+    and the answer there comes from the local repository alone: see _without_a_tracker.
     """
     LAST_READ.clear()
     if TRACKER_KIND != "ado":
-        raise PolicyUnknown(
-            "this install has no Azure DevOps tracker (tracker.kind is %s), so there is no "
-            "branch policy to read and az was not asked" % (TRACKER_KIND,))
+        return _without_a_tracker(repo_path)
     identity = repo_identity(repo_path)
     cache = load_cache()
     guid, entry = _find_entry(cache, identity)

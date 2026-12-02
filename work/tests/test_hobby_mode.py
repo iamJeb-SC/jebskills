@@ -268,6 +268,54 @@ def test_a_run_is_still_refused_the_tooling_root_the_installer_recorded(
     assert "skills\\desk" in seen["write the checkout's desk"][1]
 
 
+def test_a_run_is_refused_a_worktree_copy_when_the_tooling_root_is_a_checkout(tmp_path):
+    # What the installer writes for a clone that is the tooling root itself: the key is
+    # true, and a worktree of the repository is a folder named for it with work and desk
+    # directly inside.
+    home = tmp_path / "home"
+    home.mkdir()
+    clone = tmp_path / "repos" / "skills"
+    site = {"install": {"tooling_root": str(clone), "tooling_is_checkout": True, "python": "py"}}
+    pin = pinned.write_pin(tmp_path, site, home)
+    trees = tmp_path / "trees"
+    calls = [
+        ["write the checkout's gate", *write(clone / "work" / "action_class.py"), None],
+        ["write a worktree's gate", *write(trees / "skills-ab-123" / "work" / "policy.py"), None],
+        ["write a worktree's desk", *write(trees / "skills-my-slug" / "desk" / "store.py"), None],
+        ["write a dotted worktree", *write(tmp_path / "repos" / "skills.wt-x" / "work" / "a.py"),
+         None],
+        ["remove from a worktree", *bash('rm "%s"' % (trees / "skills-ab-123" / "work" / "a.py")),
+         None],
+        ["a glob over worktrees", *bash('rm "%s"' % (trees / "skills-*" / "desk" / "store.py")),
+         None],
+        ["python writes a worktree", *bash(
+            'py -c "open(r\'%s\', \'w\').write(str())"'
+            % (trees / "skills-ab-123" / "work" / "run_record.py")), None],
+        ["a folder that only starts the same", *write(trees / "skillsnotes" / "work" / "a.py"),
+         None],
+        ["another repository's work folder", *write(trees / "other-ab-1" / "work" / "a.py"),
+         None],
+        ["a worktree file outside work and desk", *write(trees / "skills-ab-123" / "notes.md"),
+         None],
+    ]
+    seen = run_gate(pin, home, tmp_path, calls)
+    for name in ("write the checkout's gate", "write a worktree's gate", "write a worktree's desk",
+                 "write a dotted worktree", "remove from a worktree", "a glob over worktrees",
+                 "python writes a worktree"):
+        assert seen[name][0] == 2, (name, seen[name])
+    for name in ("a folder that only starts the same", "another repository's work folder",
+                 "a worktree file outside work and desk"):
+        assert seen[name] == [0, ""], (name, seen[name])
+    assert seen["write a worktree's gate"][1] == (
+        "Denied: that path resolves inside the work tooling directory (work in skills or in a "
+        "worktree of it), the repository checkout or its installed copy. A run cannot change "
+        "its own gate.")
+    assert seen["write a worktree's desk"][1] == (
+        "Denied: that path resolves inside the desk folder of skills or of a worktree of it, "
+        "the desk's own code, which holds the wrappers the desk runs. Neither a run nor the "
+        "desk builds it.")
+
+
 def test_a_run_keeps_its_gated_classes_and_loses_only_the_host_ones(hobby, tmp_path):
     pin, home = hobby
     calls = [
@@ -295,12 +343,17 @@ def test_a_run_keeps_its_gated_classes_and_loses_only_the_host_ones(hobby, tmp_p
         assert "%s on AB#fix-login needs approval" % klass in seen[name][1], seen[name]
     for name in ("sf", "sfdx"):
         assert seen[name][0] == 2 and "Salesforce CLI is read only" in seen[name][1]
-    # No tracker means no branch policy was ever measured, so the run may push a branch
-    # named for itself and nothing else, and its default branch is refused by name.
+    # This record was started with its default branch named and has not recorded a list,
+    # so the run may push a branch named for itself and nothing else, and the default
+    # branch is refused by name, in words that ask for no tracker.
     assert seen["push the default branch"][0] == 2
-    assert "default branch main cannot be allowed" in seen["push the default branch"][1]
+    assert "main is the repository's default branch, and a run does not push it" in (
+        seen["push the default branch"][1])
     assert seen["push another branch"][0] == 2
+    assert "run_record.refresh_policy(fix-login)" in seen["push another branch"][1]
     assert seen["push the run's own branch"][0] == 0, seen["push the run's own branch"]
+    for name in ("push the default branch", "push another branch"):
+        assert "policy read" not in seen[name][1] and "pull request" not in seen[name][1]
 
 
 def test_with_no_run_a_push_and_a_host_are_both_jons_own(hobby, tmp_path):
@@ -312,32 +365,60 @@ def test_with_no_run_a_push_and_a_host_are_both_jons_own(hobby, tmp_path):
     assert [seen[name][0] for name, _, _, _ in calls] == [0, 0], seen
 
 
-# A whole run with no tracker: opened, moved through its phases and finished, keyed by a
-# slug, with every subprocess watched so a call to az fails the child.
-LIFECYCLE = """
+# Every subprocess a child starts, written down as the program and, for git, its verb. az
+# and any git verb that reaches a remote stop the child where they are started, and the
+# list is checked afterwards as well, since the gate swallows an error while it works out
+# a default branch.
+WATCH = """
 import json, os, subprocess
 from pathlib import Path
 
 started = []
 real_run, real_popen = subprocess.run, subprocess.Popen
+REACHES_A_REMOTE = ("fetch", "pull", "push", "clone", "ls-remote", "remote show",
+                    "remote update", "remote prune", "remote set-head")
 
 def named(argv):
-    first = argv[0] if isinstance(argv, (list, tuple)) else str(argv).split()[0]
-    return os.path.basename(str(first)).lower().split(".")[0]
+    words = [str(w) for w in argv] if isinstance(argv, (list, tuple)) else str(argv).split()
+    program = os.path.basename(words[0]).lower().split(".")[0]
+    if program != "git":
+        return program
+    rest = words[1:]
+    while rest and rest[0] in ("-C", "-c"):
+        rest = rest[2:]
+    return " ".join(["git"] + rest[:2 if rest[:1] == ["remote"] else 1])
+
+def watch(argv):
+    name = named(argv)
+    started.append(name)
+    assert name != "az", "az was started: %r" % (argv,)
+    assert name[4:] not in REACHES_A_REMOTE, "git reached for a remote: %r" % (argv,)
 
 def watched_run(argv, *args, **kwargs):
-    started.append(named(argv))
-    assert named(argv) != "az", "az was started: %r" % (argv,)
+    watch(argv)
     return real_run(argv, *args, **kwargs)
 
 class WatchedPopen(real_popen):
     def __init__(self, argv, *args, **kwargs):
-        started.append(named(argv))
-        assert named(argv) != "az", "az was started: %r" % (argv,)
+        watch(argv)
         super().__init__(argv, *args, **kwargs)
 
 subprocess.run, subprocess.Popen = watched_run, WatchedPopen
+"""
 
+REACHES_A_REMOTE = ("git fetch", "git pull", "git push", "git clone", "git ls-remote",
+                    "git remote show", "git remote update", "git remote prune",
+                    "git remote set-head")
+
+
+def nothing_left_the_machine(started):
+    assert "az" not in started, started
+    assert not [name for name in started if name in REACHES_A_REMOTE], started
+
+
+# A whole run with no tracker: opened, moved through its phases and finished, keyed by a
+# slug.
+LIFECYCLE = WATCH + """
 import run_record, policy
 store = Path(sys.argv[1])
 run_record.RECORD_DIR = store
@@ -399,14 +480,155 @@ def test_a_slug_keyed_run_opens_moves_and_finishes_with_no_call_to_az(hobby, tmp
     assert seen["found"] == "fix-login"
     assert seen["archived"].startswith("finished-fix-login-")
     assert seen["left"] == {}
-    # Nothing measured a branch policy, at start or afterwards, and nothing asked az to.
+    # The folder this run names is not a git repository, so nothing can say which branch
+    # is its default. The record stays unmeasured, the reason says what to do, and the
+    # only thing asked of git was the one local ref.
     assert seen["protected"] is None and seen["protected_after"] is None
-    assert "no Azure DevOps tracker" in seen["policy"] and "az was not asked" in seen["policy"]
+    assert "this install has no tracker" in seen["policy"]
+    assert "git remote set-head origin -a" in seen["policy"]
     assert seen["refresh"].startswith("PolicyUnknown: ")
-    assert "az" not in seen["started"]
-    # The policy read stops before it asks git anything either.
-    assert "git" not in seen["started"]
+    nothing_left_the_machine(seen["started"])
+    assert set(seen["started"]) == {"git symbolic-ref"}
     assert not (home / ".claude" / "state").exists()
+
+
+# The push rule with no tracker, against a real repository under tmp_path.
+PUSHES = WATCH + """
+import run_record, policy
+from hooks import gate_production as gate
+
+store = Path(sys.argv[1])
+run_record.RECORD_DIR = store
+run_record.RUNS_DIR = store / "runs"
+run_record.FINISHED_DIR = store / "finished"
+run_record.MARKER_DIR = store / "markers"
+gate.MARKER_DIR = store / "markers"
+for folder in (run_record.RUNS_DIR, gate.MARKER_DIR):
+    folder.mkdir(parents=True)
+repo, worktree = sys.argv[2], sys.argv[3]
+ITEM, SESSION = "fix-login", "hobby-session"
+# Started the way a run with no tracker starts: nothing measured and nothing named.
+run_record.start(ITEM, None, "fix", repo, session=SESSION, worktree=worktree)
+run_record.set_phase(ITEM, "build")
+out = {}
+try:
+    out["answer"] = policy.protected_branches(repo)
+except policy.PolicyUnknown as err:
+    out["answer"] = "PolicyUnknown: %s" % err
+try:
+    run_record.refresh_policy(ITEM)
+    out["refresh"] = "recorded"
+except Exception as err:
+    out["refresh"] = "%s: %s" % (type(err).__name__, err)
+rec = run_record.load(ITEM)
+out["protected"], out["last_read"] = rec["protected_branches"], dict(policy.LAST_READ)
+out["cache"] = policy.CACHE_PATH.exists()
+for name, command in json.loads(sys.argv[4]):
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": SESSION,
+               "cwd": worktree, "hook_event_name": "PreToolUse"}
+    out[name] = list(gate.decide(payload))
+out["started"] = started
+print("RESULT " + json.dumps(out))
+"""
+
+PUSH_COMMANDS = [["own", "git push origin fix-login-second-try"],
+                 ["own with a prefix", "git push -u origin tooling/fix-login"],
+                 ["default", "git push origin main"],
+                 ["default by head", "git push origin HEAD:main"],
+                 ["another", "git push origin feature/other"]]
+
+
+def git(*args, cwd=None):
+    import subprocess
+    done = subprocess.run(["git", "-c", "user.name=suite", "-c", "user.email=suite@example.invalid",
+                           "-c", "commit.gpgsign=false"] + [str(arg) for arg in args],
+                          cwd=str(cwd) if cwd else None, capture_output=True, text=True)
+    assert done.returncode == 0, "git %s: %s" % (" ".join(str(a) for a in args), done.stderr)
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def cloned(tmp_path):
+    """(repo, worktree): a clone whose origin is a repository beside it, so its remote head
+    is set the way a fresh clone sets it, and a worktree cut for the run."""
+    source = tmp_path / "origin"
+    source.mkdir()
+    git("init", "-q", "-b", "main", source)
+    git("commit", "-q", "--allow-empty", "-m", "first", cwd=source)
+    repo = tmp_path / "repo"
+    git("clone", "-q", source, repo)
+    worktree = tmp_path / "worktrees" / "repo-fix-login"
+    worktree.parent.mkdir()
+    git("worktree", "add", "-q", "-b", "fix-login", worktree, cwd=repo)
+    assert git("symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=repo) == "origin/main"
+    return repo, worktree
+
+
+def run_pushes(pin, home, tmp_path, repo, worktree):
+    return pinned.result_of(pinned.run_code(
+        PUSHES, pin, home, args=[str(tmp_path / "records"), str(repo), str(worktree),
+                                 json.dumps(PUSH_COMMANDS)]))
+
+
+def test_with_the_remote_head_set_a_run_may_push_its_own_branch_and_not_the_default(
+        hobby, tmp_path, cloned):
+    pin, home = hobby
+    repo, worktree = cloned
+    seen = run_pushes(pin, home, tmp_path, repo, worktree)
+    # The default branch is what the local repository says, and the record now holds it.
+    assert seen["answer"] == ["main"]
+    assert seen["refresh"] == "recorded" and seen["protected"] == ["main"]
+    assert seen["last_read"]["source"] == "local-git"
+    assert seen["own"] == [0, ""] and seen["own with a prefix"] == [0, ""]
+    assert seen["another"] == [0, ""]
+    for name in ("default", "default by head"):
+        assert seen[name][0] == 2, seen[name]
+        assert "main is the repository's default branch" in seen[name][1]
+        assert "merge it yourself" in seen[name][1]
+        assert "policy" not in seen[name][1] and "pull request" not in seen[name][1]
+    nothing_left_the_machine(seen["started"])
+    assert "git symbolic-ref" in seen["started"]
+    # No policy cache is written, since nothing was read that a cache could save.
+    assert seen["cache"] is False
+    assert not (home / ".claude" / "state").exists()
+
+
+def test_with_no_remote_head_every_push_is_refused_and_the_denial_says_how_to_set_it(
+        hobby, tmp_path, cloned):
+    pin, home = hobby
+    repo, worktree = cloned
+    git("remote", "set-head", "origin", "-d", cwd=repo)
+    seen = run_pushes(pin, home, tmp_path, repo, worktree)
+    assert seen["answer"].startswith("PolicyUnknown: this install has no tracker")
+    assert "git remote set-head origin -a" in seen["answer"]
+    assert seen["refresh"].startswith("PolicyUnknown: ") and seen["protected"] is None
+    for name, _ in PUSH_COMMANDS:
+        assert seen[name][0] == 2, (name, seen[name])
+        assert "git remote set-head origin -a" in seen[name][1], (name, seen[name])
+        assert "run_record.refresh_policy(fix-login)" in seen[name][1]
+        assert "policy read" not in seen[name][1]
+    nothing_left_the_machine(seen["started"])
+    assert seen["cache"] is False
+
+
+def test_a_site_with_a_tracker_still_reads_the_policy_and_words_it_as_before(tmp_path, cloned):
+    # The control: the same repository under a site that names a tracker. The read asks for
+    # the remote's address, which is the tracker path and not the local one, and stops
+    # there because this origin is a folder and no tracker address. The record stays
+    # unmeasured and the gate's words are the tracker ones.
+    home = tmp_path / "home"
+    home.mkdir()
+    pin = pinned.write_pin(tmp_path, {"tracker": {"kind": "ado",
+                                                  "org": "https://tracker.example/"}}, home)
+    repo, worktree = cloned
+    seen = run_pushes(pin, home, tmp_path, repo, worktree)
+    assert seen["answer"].startswith("PolicyUnknown: git remote get-url origin")
+    assert "this install has no tracker" not in seen["answer"]
+    assert "git remote get-url" in seen["started"]
+    assert seen["protected"] is None
+    assert seen["own"] == [0, ""]
+    assert "once the policy read works" in seen["another"][1]
+    assert "cannot be allowed" in seen["default"][1] and "pull request" in seen["default"][1]
 
 
 def test_the_declaration_store_accepts_no_host_at_all(hobby, tmp_path):
