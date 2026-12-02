@@ -1,3 +1,22 @@
+# Python bytecode
 __pycache__/
+*.py[cod]
+
+# pytest
 .pytest_cache/
+
+# Lock files of a desk run, when a desk root is kept inside a checkout
 _Runs/**/*.lock
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Windows and macOS
+Thumbs.db
+ehthumbs.db
+[Dd]esktop.ini
+.DS_Store
