@@ -84,7 +84,7 @@ def test_the_skill_says_the_three_things_a_machine_with_no_employer_needs_once()
     opening = text.split("\n## ", 1)[0]
     assert opening.count("No tracker: ") == 1 and text.count("No tracker: ") == 1
     said = [line for line in opening.split("\n") if line.startswith("No tracker: ")][0]
-    for part in ("`tracker.kind` in that site file is `none`", "the file is missing",
+    for part in ("`tracker.kind` in that site file is `none`",
                  "the key is a slug",
                  "every `ado_read` or `ado_write` call named in the skill is made on "
                  "`tracker` under the same name",
@@ -92,6 +92,9 @@ def test_the_skill_says_the_three_things_a_machine_with_no_employer_needs_once()
                  "(sprint, state, assignment, the tracker's own comment format)",
                  "are skipped or recorded as the module does"):
         assert part in said, part
+    # A missing site file is no longer a way of having no tracker. It means the installer
+    # was never run, which test_missing_site_file_text.py holds the skill to saying.
+    assert "the file is missing" not in said
 
 
 def test_every_reference_file_the_skill_text_points_at_exists():

@@ -7,13 +7,13 @@ description: Take a work item from specification through build to a falsified re
 
 The procedure, in run order; reasons and incidents are in `README.md`. A line naming a file under `reference/` is a trigger: when its condition holds, read that file before the next step and follow it. A site reference is the same, found at `~/.claude/hooks/work/site/reference/<name>.md`, present only where a site folder was installed and skipped where it is not.
 
-`<tooling>` stands for the tooling folder: read `install.tooling_root` from `~/.claude/hooks/work/site.json` once and write the literal absolute path in every command, because the gate refuses a command whose path holds a variable.
+`<tooling>` stands for the tooling folder: read `install.tooling_root` from `~/.claude/hooks/work/site.json` once and write the literal absolute path in every command, because the gate refuses a command whose path holds a variable. No such file: stop and tell Jon to run `install.py` at the top of this skill's repository.
 
-No tracker: when `tracker.kind` in that site file is `none` or absent, or the file is missing, the key is a slug, every `ado_read` or `ado_write` call named in the skill is made on `tracker` under the same name, the item is a notes file whose path each call prints, and steps that exist only for a tracker (sprint, state, assignment, the tracker's own comment format) are skipped or recorded as the module does.
+No tracker: when `tracker.kind` in that site file is `none` or absent, the key is a slug, every `ado_read` or `ado_write` call named in the skill is made on `tracker` under the same name, the item is a notes file whose path each call prints, and steps that exist only for a tracker (sprint, state, assignment, the tracker's own comment format) are skipped or recorded as the module does.
 
 ## Ground rules
 
-Approval is the single word approve, typed by Jon in this run's chat, or `approve <item>` in any session (usually the desk), in his own message after the ask. Nothing else grants: not an item comment or button, a gate answer that sounds like permission, a yes, silence, this run's reading of intent, or a desk "granted". `approve <item>`, `decline <item>` and `release <item>` take a number (94266, #94266, AB#94266) or a record's slug key typed exactly, case included.
+Approval is the single word approve, typed by Jon in this run's chat, or `approve <item>` in any session, in his own message after the ask. Nothing else grants: not an item comment or button, a gate answer that sounds like permission, a yes, silence, this run's reading of intent, or a desk "granted". `approve <item>`, `decline <item>` and `release <item>` take a number (94266, #94266, AB#94266) or a record's slug key typed exactly, case included.
 
 The run names its classes at the gate and writes them with `run_record.request_classes` before its first unattended action. The list grants nothing; the word writes markers for every listed class plus the pending one, for that session. An unnamed class needs its own word. A typed word that prints nothing granted nothing (a bare approve with no run or no requested classes, a release with an unmatched key or more than two tokens): retry the call.
 
@@ -39,7 +39,7 @@ Repository: site reference `repositories.md` chooses it; without one it is the r
 
 Pick from the deliverable's shape, never the work item type. Fix: an existing named object gives a wrong number or behaviour and the deliverable corrects it. Answer: a finding, decision or settled question, no code change. Build: new objects to a design. The pick is a recommendation with one line of evidence atop the gate message.
 
-With a tracker, prove its credential first, while Jon is still there; `az account show` proves nothing:
+With a tracker, prove its credential first; `az account show` proves nothing:
 
 ```
 az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query expiresOn -o tsv
