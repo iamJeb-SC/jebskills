@@ -68,6 +68,26 @@ MARKER_STORE = siteconfig.state_root()
 # worktree is recognised by.
 TOOLING_SOURCE = siteconfig.get("install.tooling_root") or None
 TOOLING_NAME = Path(TOOLING_SOURCE).name if TOOLING_SOURCE else ""
+
+
+def _tooling_is_checkout():
+    """Whether the installer recorded the tooling root as the root of a git checkout.
+
+    When it is, a git worktree of that repository is a sibling folder named for it, with
+    work and desk directly inside, and not a folder of the tooling root's own name one
+    level down in some other checkout. The key is absent or false everywhere the tooling
+    sits inside a larger repository. It is not a key siteconfig checks, so it is checked
+    here, and anything but true or false is refused the way a damaged site is.
+    """
+    recorded = siteconfig.get("install.tooling_is_checkout", False)
+    if not isinstance(recorded, bool):
+        raise siteconfig.SiteConfigError(
+            "the site file %s: install.tooling_is_checkout must be true or false"
+            % (siteconfig.site_file(),))
+    return recorded and bool(TOOLING_NAME)
+
+
+TOOLING_IS_CHECKOUT = _tooling_is_checkout()
 # Both the repository checkout, which is the source of truth, and the copy
 # installed outside any git working tree, which is what the hooks actually
 # run from once installed, are the gate's own code and are protected the
@@ -80,10 +100,21 @@ TOOLING_ROOTS = tuple(
     + [siteconfig.installed_root()])
 SETTINGS_FILE = siteconfig.settings_file()
 # How a denial names the two tooling folders, with the folder's own name when there is one.
-WORK_TOOLING_LABEL = ("the work tooling directory (%s\\work)" % TOOLING_NAME if TOOLING_NAME
-                      else "the work tooling directory")
-DESK_TOOLING_LABEL = ("the desk's own code (%s\\desk)" % TOOLING_NAME if TOOLING_NAME
-                      else "the desk's own code")
+# Under a checkout root the path that was refused may be in a worktree of another name, so
+# the label says so and does not spell a path that might not be the one.
+if not TOOLING_NAME:
+    WORK_TOOLING_LABEL = "the work tooling directory"
+    DESK_TOOLING_LABEL = "the desk's own code"
+    DESK_TOOLING_WHERE = ""
+elif TOOLING_IS_CHECKOUT:
+    WORK_TOOLING_LABEL = ("the work tooling directory (work in %s or in a worktree of it)"
+                          % TOOLING_NAME)
+    DESK_TOOLING_LABEL = "the desk's own code (desk in %s or in a worktree of it)" % TOOLING_NAME
+    DESK_TOOLING_WHERE = "the desk folder of %s or of a worktree of it" % TOOLING_NAME
+else:
+    WORK_TOOLING_LABEL = "the work tooling directory (%s\\work)" % TOOLING_NAME
+    DESK_TOOLING_LABEL = "the desk's own code (%s\\desk)" % TOOLING_NAME
+    DESK_TOOLING_WHERE = "%s\\desk" % TOOLING_NAME
 
 
 def _lowered(values):
@@ -3042,9 +3073,55 @@ def names_marker_store(path_text, cwd):
 
 # The pair of folder names the tooling is known by in any checkout: the tooling root's own
 # name, lower case, and then work or desk. Both are None when no tooling root is recorded,
-# and then only the exact roots are protected by path.
+# and then only the exact roots are protected by path. Under a checkout root these are the
+# main checkout's pair, and is_tooling_folder_name says which other names count.
 TOOLING_SHAPE = (TOOLING_NAME.lower(), "work") if TOOLING_NAME else None
 DESK_TOOLING_SHAPE = (TOOLING_NAME.lower(), "desk") if TOOLING_NAME else None
+
+
+def is_tooling_folder_name(component):
+    """Whether one lower-case path component names the folder that holds work and desk.
+
+    That is the tooling root's own name. When the tooling root is a checkout root it is
+    also any name that begins with it and a hyphen or a dot, which is how a worktree of
+    that repository is named: <repo>-ab-123, <repo>-a-slug, <repo>.wt-x. A name that only
+    starts with the same letters, <repo>notes, is somebody else's folder. Text alone, so
+    nothing here asks the filesystem or git.
+    """
+    name = TOOLING_NAME.lower()
+    if not name:
+        return False
+    if component == name:
+        return True
+    return TOOLING_IS_CHECKOUT and component.startswith((name + "-", name + "."))
+
+
+def runs_through_tooling(parts, leaves=("work", "desk"), then=()):
+    """Whether lower-case path parts run through a tooling folder, then one of leaves
+    directly inside it, then the names in then."""
+    then = tuple(then)
+    for i in range(len(parts) - 1):
+        if (parts[i + 1] in leaves and is_tooling_folder_name(parts[i])
+                and tuple(parts[i + 2:i + 2 + len(then)]) == then):
+            return True
+    return False
+
+
+def _worktree_copy(worktree):
+    """Where a run's own worktree holds its copy of the gate, or None when it holds none.
+
+    Inside a larger repository the copy is the tooling root's folder under the worktree.
+    When the tooling root is a checkout root, the copy is work directly under a worktree
+    of that repository, and only a worktree named for it counts: a run on any other
+    repository that happens to have a work folder gets no exemption for it.
+    """
+    if not TOOLING_NAME:
+        return None
+    if not TOOLING_IS_CHECKOUT:
+        return Path(worktree) / TOOLING_NAME / "work"
+    if is_tooling_folder_name(Path(worktree).name.lower()):
+        return Path(worktree) / "work"
+    return None
 
 
 def is_gate_source(path, worktree=None):
@@ -3058,8 +3135,8 @@ def is_gate_source(path, worktree=None):
     """
     if _under_any(str(path), "", TOOLING_ROOTS, on_error=False):
         return True
-    if worktree and TOOLING_NAME and _under_any(
-            str(path), "", (Path(worktree) / TOOLING_NAME / "work",), on_error=False):
+    copy = _worktree_copy(worktree) if worktree else None
+    if copy is not None and _under_any(str(path), "", (copy,), on_error=False):
         # The run's own copy is exempt only while it is the committed one. A file the run
         # has edited, or created and not committed, is exactly what the scan is for.
         return _unchanged_in_git(worktree, path)
@@ -3090,8 +3167,9 @@ def under_tooling_dir(path_text, cwd):
     The two absolute roots cover the main checkout and the installed copy, but a run
     now works in its own git worktree, which holds another complete copy of
     the tooling at a path nobody can enumerate in advance. So the resolved path is
-    also matched on its shape: any path running through the tooling root's own name
-    followed by work is this tooling, in whichever tree it sits.
+    also matched on its shape: any path running through the tooling folder's name
+    followed by work is this tooling, in whichever tree it sits. is_tooling_folder_name
+    says which names those are.
     """
     if _under_any(path_text, cwd, TOOLING_ROOTS):
         return True
@@ -3099,12 +3177,7 @@ def under_tooling_dir(path_text, cwd):
         parts = [p.lower() for p in _resolve_against(path_text, cwd).parts]
     except (OSError, ValueError):
         return True
-    if TOOLING_SHAPE is None:
-        return False
-    for i in range(len(parts) - 1):
-        if tuple(parts[i:i + 2]) == TOOLING_SHAPE:
-            return True
-    return False
+    return runs_through_tooling(parts, ("work",))
 
 
 SETTINGS_NAMES = ("settings.json", "settings.local.json")
@@ -3244,6 +3317,4 @@ def under_desk_tooling(path_text, cwd):
         parts = [piece.lower() for piece in _resolve_against(path_text, cwd).parts]
     except (OSError, ValueError):
         return True
-    if DESK_TOOLING_SHAPE is None:
-        return False
-    return any(tuple(parts[i:i + 2]) == DESK_TOOLING_SHAPE for i in range(len(parts) - 1))
+    return runs_through_tooling(parts, ("desk",))

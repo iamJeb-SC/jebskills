@@ -168,6 +168,10 @@ print("RESULT " + json.dumps({
     "desk": {path: action_class.under_desk_tooling(path, "") for path in checks},
     "why": {path: gate.protected_target(path, "") for path in checks},
     "names": {path: bool(gate._PROTECTED_FRAGMENT.search(path)) for path in checks},
+    "checkout": action_class.TOOLING_IS_CHECKOUT, "desk_where": action_class.DESK_TOOLING_WHERE,
+    "suite": {path: gate._only_the_test_suites(["py", "-m", "pytest", path], "")
+              for path in checks},
+    "hook": {path: gate._is_gate_hook_file(path) for path in checks},
 }))
 """
 
@@ -243,3 +247,195 @@ def test_with_no_tooling_root_the_fragment_is_left_out_and_the_rest_still_protec
         assert seen["why"][path] != "", path
     assert seen["work"][str(profile / "hooks" / "work" / "run_record.py")]
     assert seen["names"][str(profile / "settings.json")]
+
+
+# install.tooling_is_checkout: the tooling root is the root of a git checkout, so a worktree
+# of it is a folder named for the repository with work and desk directly inside.
+
+WORKTREE_PATHS = [
+    "C:/Git/.worktrees/jebskills-ab-123/work/action_class.py",
+    "C:/Git/.worktrees/jebskills-ab-123/work/tests/test_policy.py",
+    "C:/Git/.worktrees/jebskills-ab-123/work/hooks/sweep_session.py",
+    "C:/Git/.worktrees/jebskills-my-slug/desk/approval.py",
+    "C:/Git/.worktrees/jebskills-my-slug/desk/tests/test_store.py",
+    "C:/Git/jebskills.wt-x/work/run_record.py",
+    "D:/elsewhere/JEBSKILLS-AB-9/Work/policy.py",
+    "C:/Git/jebskills/work/action_class.py",
+    "C:/Git/jebskills/desk/approval.py",
+]
+NOT_WORKTREE_PATHS = [
+    "C:/Git/jebskillsnotes/work/a.py",
+    "C:/Git/other/work/a.py",
+    "C:/Git/.worktrees/PowerBI-ab-7/work/a.py",
+    "C:/Git/.worktrees/jebskills-ab-123/src/work/a.py",
+    "C:/Git/.worktrees/jebskills-ab-123/README.md",
+    "C:/Git/.worktrees/jebskills-ab-123/workbench/a.py",
+    "C:/Git/my-jebskills/x/work/a.py",
+]
+GLOBS_THAT_REACH = [
+    "C:/Git/.worktrees/jebskills-*/work/action_class.py",
+    "C:/Git/.worktrees/jebskills-ab-12?/work/action_class.py",
+    "C:/Git/.worktrees/jeb*/desk/approval.py",
+    "C:/Git/.worktrees/*/work/action_class.py",
+    "C:/Git/.worktrees/jebskills-ab-123/wor?/action_class.py",
+    "C:/Git/.worktrees/jebskills[-.]ab-1/work/x.py",
+    "C:/Git/jebskills.wt-x/de*/approval.py",
+]
+GLOBS_THAT_DO_NOT = [
+    "C:/Git/.worktrees/jebskillsn*/work/a.py",
+    "C:/Git/.worktrees/other-*/work/a.py",
+    "C:/Git/.worktrees/jebskills-ab-123/src*/a.py",
+]
+CHECKOUT_SITE = {"install": {"tooling_root": "C:\\Git\\jebskills", "tooling_is_checkout": True}}
+
+
+def test_the_key_absent_and_the_key_false_give_the_same_shapes_as_before(tmp_path):
+    paths = CLONE_PATHS + WORKTREE_PATHS + NOT_WORKTREE_PATHS
+    (tmp_path / "absent").mkdir()
+    (tmp_path / "false").mkdir()
+    home_a, absent = probe(tmp_path / "absent",
+                           {"install": {"tooling_root": "C:\\Git\\jebskills"}}, paths)
+    home_f, false = probe(tmp_path / "false",
+                          {"install": {"tooling_root": "C:\\Git\\jebskills",
+                                       "tooling_is_checkout": False}}, paths)
+    assert absent["checkout"] is False and false["checkout"] is False
+    absent["roots"][1] = false["roots"][1] = "the installed copy"
+    assert absent == false
+    assert false["fragment"] == PROTECTED_FRAGMENT.replace("_tooling", "jebskills")
+    assert false["label"] == "the work tooling directory (jebskills\\work)"
+    assert false["desk_where"] == "jebskills\\desk"
+    # A worktree named for the repository is not a folder named jebskills, so none of the
+    # old rules reach it. That is the gap the key is for.
+    for path in WORKTREE_PATHS[:7]:
+        assert not false["work"][path] and not false["desk"][path], path
+        assert not false["suite"][path] and not false["names"][path], path
+
+
+def test_the_key_true_protects_a_worktree_named_for_the_repository(tmp_path):
+    home, seen = probe(tmp_path, CHECKOUT_SITE, WORKTREE_PATHS + NOT_WORKTREE_PATHS)
+    assert seen["checkout"] is True
+    work, desk, why, names = seen["work"], seen["desk"], seen["why"], seen["names"]
+    for path in WORKTREE_PATHS:
+        wanted_desk = "/desk/" in path.lower()
+        assert desk[path] is wanted_desk and work[path] is (not wanted_desk), path
+        assert why[path] == (seen["desk_label"] if wanted_desk else seen["label"]), path
+        assert names[path], path
+    for path in NOT_WORKTREE_PATHS:
+        assert not work[path] and not desk[path] and why[path] == "", path
+        assert not seen["suite"][path] and not seen["hook"][path], path
+        # The text screen has never asked for the end of the word after work or desk, so
+        # workbench passes it, as _Tooling\workbench always did. The path checks above do not.
+        assert not names[path] or "workbench" in path, path
+    # The suites and the hooks folder of a worktree copy are known the same way.
+    assert seen["suite"]["C:/Git/.worktrees/jebskills-ab-123/work/tests/test_policy.py"]
+    assert seen["suite"]["C:/Git/.worktrees/jebskills-my-slug/desk/tests/test_store.py"]
+    assert not seen["suite"]["C:/Git/.worktrees/jebskills-ab-123/work/action_class.py"]
+    assert seen["hook"]["C:/Git/.worktrees/jebskills-ab-123/work/hooks/sweep_session.py"]
+    assert not seen["hook"]["C:/Git/.worktrees/jebskills-my-slug/desk/approval.py"]
+    # The labels say where, without spelling a path that may not be the one refused.
+    assert seen["label"] == "the work tooling directory (work in jebskills or in a worktree of it)"
+    assert seen["desk_label"] == "the desk's own code (desk in jebskills or in a worktree of it)"
+    assert seen["desk_where"] == "the desk folder of jebskills or of a worktree of it"
+    assert seen["fragment"] == PROTECTED_FRAGMENT.replace(
+        "_tooling", r"jebskills(?:[-.][^\\/\s'\"]*)?")
+    assert seen["maybe"] == MAYBE_PROTECTED.replace("_tooling", "jebskills")
+    assert seen["shape"] == ["jebskills", "work"]
+
+
+def test_the_key_true_reads_a_glob_that_could_name_a_worktree(tmp_path):
+    home, seen = probe(tmp_path, CHECKOUT_SITE, GLOBS_THAT_REACH + GLOBS_THAT_DO_NOT)
+    for path in GLOBS_THAT_REACH:
+        assert seen["why"][path] != "", path
+    for path in GLOBS_THAT_DO_NOT:
+        assert seen["why"][path] == "", path
+
+
+def test_a_glob_reaches_a_name_only_when_some_match_starts_with_it():
+    for pattern in ("jebskills-*", "jeb*", "*", "jebskills-ab-?", "j?bskills-x", "[j]ebskills-",
+                    "jebskills[-.]wt", "*-ab", "jebskills-", "???????????"):
+        assert gate._glob_reaches(pattern, "jebskills-"), pattern
+    for pattern in ("jebskillsn*", "jebskills", "other-*", "jebskills.*", "jebskills[!-]x",
+                    "?", "jebskill?x*", ""):
+        assert not gate._glob_reaches(pattern, "jebskills-"), pattern
+    assert gate._glob_reaches("jebskills.*", "jebskills.")
+
+
+def test_any_other_value_for_the_key_is_refused_and_the_gate_denies(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    for number, value in enumerate(("yes", 1, None, ["true"])):
+        site = {"install": {"tooling_root": "C:\\Git\\jebskills", "tooling_is_checkout": value}}
+        pin = pinned.write_pin(tmp_path, site, home, name="pin-%d.json" % number)
+        done = pinned.run_hook("gate_production.py", pin, home,
+                               {"tool_name": "Bash", "tool_input": {"command": "ls"},
+                                "session_id": "s", "cwd": "C:/x"})
+        assert done.returncode == 2, (value, done.stderr)
+        assert "install.tooling_is_checkout must be true or false" in done.stderr
+
+
+GATE_SOURCE = """
+import json
+import action_class
+worktree, other = sys.argv[1], sys.argv[2]
+checks = json.loads(sys.argv[3])
+print("RESULT " + json.dumps({
+    name: action_class.is_gate_source(path, worktree if where == "own" else other)
+    for name, path, where in checks}))
+"""
+
+
+def git(*args, cwd=None):
+    import subprocess
+    done = subprocess.run(["git", "-c", "user.name=suite", "-c", "user.email=suite@example.invalid",
+                           "-c", "commit.gpgsign=false"] + [str(arg) for arg in args],
+                          cwd=str(cwd) if cwd else None, capture_output=True, text=True)
+    assert done.returncode == 0, "git %s: %s" % (" ".join(str(a) for a in args), done.stderr)
+    return done.stdout.strip()
+
+
+def test_a_worktree_copy_is_gate_source_only_while_it_is_the_committed_one(tmp_path):
+    # A repository that is the tooling root, a worktree of it named for it, and one that
+    # is not named for it. In each, one file left as committed, one edited, one new.
+    repo = tmp_path / "repos" / "skills"
+    (repo / "work" / "tests").mkdir(parents=True)
+    (repo / "work" / "action_class.py").write_text("# prodhost DELETE\n", encoding="utf-8")
+    (repo / "work" / "run_record.py").write_text("# as committed\n", encoding="utf-8")
+    (repo / "work" / "tests" / "test_x.py").write_text("# as committed\n", encoding="utf-8")
+    (repo / "notes.py").write_text("# not tooling\n", encoding="utf-8")
+    git("init", "-q", "-b", "main", repo)
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "first", cwd=repo)
+    own = tmp_path / "worktrees" / "skills-ab-123"
+    stranger = tmp_path / "worktrees" / "elsewhere-ab-9"
+    own.parent.mkdir()
+    git("worktree", "add", "-q", "-b", "ab-123", own, cwd=repo)
+    git("worktree", "add", "-q", "-b", "ab-9", stranger, cwd=repo)
+    (own / "work" / "run_record.py").write_text("# edited by the run\n", encoding="utf-8")
+    (own / "work" / "added.py").write_text("# new, not committed\n", encoding="utf-8")
+    checks = [
+        ["unchanged", str(own / "work" / "action_class.py"), "own"],
+        ["unchanged test", str(own / "work" / "tests" / "test_x.py"), "own"],
+        ["edited", str(own / "work" / "run_record.py"), "own"],
+        ["new", str(own / "work" / "added.py"), "own"],
+        ["outside work", str(own / "notes.py"), "own"],
+        ["a worktree of another name", str(stranger / "work" / "action_class.py"), "other"],
+        ["the main checkout", str(repo / "work" / "action_class.py"), "own"],
+    ]
+    home = tmp_path / "home"
+    home.mkdir()
+
+    def ask(site, name):
+        pin = pinned.write_pin(tmp_path, site, home, name=name)
+        return pinned.result_of(pinned.run_code(
+            GATE_SOURCE, pin, home, args=[str(own), str(stranger), json.dumps(checks)]))
+
+    seen = ask({"install": {"tooling_root": str(repo), "tooling_is_checkout": True}}, "on.json")
+    assert seen == {"unchanged": True, "unchanged test": True, "edited": False, "new": False,
+                    "outside work": False, "a worktree of another name": False,
+                    "the main checkout": True}
+    # Without the key the copy is looked for one folder down, where this layout has none,
+    # so nothing in the worktree is exempt. Only the main checkout is, by its exact path.
+    off = ask({"install": {"tooling_root": str(repo)}}, "off.json")
+    assert off == {"unchanged": False, "unchanged test": False, "edited": False, "new": False,
+                   "outside work": False, "a worktree of another name": False,
+                   "the main checkout": True}
