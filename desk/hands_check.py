@@ -62,12 +62,23 @@ _UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
 def _run_record():
     """run_record as store imports it, which is the repository copy and never the installed one.
 
-    store puts _Tooling/work on the path and refuses a run_record that came from
+    store puts the work folder beside this package on the path and refuses a run_record
+    that came from
     anywhere else, so going through it is what keeps this module and the screen reading
     the same writer.
     """
     import store
     return store.run_record
+
+
+def _label(item):
+    """An item as a line names it: with the tracker's prefix, or bare when there is none.
+
+    desksite is imported here and not at the top, for the reason store is: the probe
+    child runs isolated and could not import it, and never prints a label.
+    """
+    import desksite
+    return desksite.item_label(item)
 
 
 def _drive_type(path):
@@ -210,7 +221,7 @@ def _probe(check):
     because with LongPathsEnabled at 0, as it is on this machine, a plain stat of an
     existing file whose path runs past 259 characters raises FileNotFoundError, and an
     expect false check on it passed, measured on 2026-10-22 against a 261 character file
-    under C:\Git\PowerBI.
+    in a checkout on this machine.
 
     file_contains reads at most READ_CAP_BYTES of the file as UTF-8 and asks whether the
     text is in it, with CRLF read as LF so a text written with \n finds a Windows file.
@@ -510,7 +521,7 @@ def check(keys, today=None, write=True):
             say("could not read %s" % (name,), "errors")
             continue
         item, task = row.get("item"), row.get("task")
-        label = "AB#%s: %s" % (item, task)
+        label = "%s: %s" % (_label(item), task)
         if not item or not isinstance(task, str) or not task:
             say("could not check %s (the row names no item or no task)" % (label,),
                 "errors")
@@ -604,7 +615,7 @@ def decision_rows(rows, today=None):
         else:
             note = "drops on %s" % (
                 (reasked + dt.timedelta(days=DROP_AFTER_DAYS)).isoformat(),)
-        out.append({"what": "AB#%s keep or drop: %s" % (row.get("item"), row.get("task")),
+        out.append({"what": "%s keep or drop: %s" % (_label(row.get("item")), row.get("task")),
                     "dated": reasked_raw, "note": note})
     return out
 

@@ -11,11 +11,12 @@ What a reader is. The closure the script emits is every SQL object that transiti
 depends on the seed, which is a dependent and not a reader. A reader is a row with
 IsReportFacing = 1, the script's own graded verdict that a Power BI query names the
 object, either by the usp_PBI / vw_PBI name pattern or by appearing in captured report
-query text. Measured 2026-09-09: cust.PurchaseEvent on sdproddw returns 26 closure rows
-and 0 report-facing, dbo.PremiumFct returns 97 and 26, dbo.BopOrderNumber on prddb09
-returns 9 and 3, and dbo.Member_Policy on prddb09 returns 623 and 24. So counting the
+query text. Measured 2026-09-09 on four objects: a purchase event table on the warehouse
+returns 26 closure rows and 0 report-facing, a premium fact table there returns 97 and
+26, an order number table on the main production server returns 9 and 3, and a member
+policy table there returns 623 and 24. So counting the
 CSV's rows, which is what the brief and the design paragraph both assume, would have
-scored cust.PurchaseEvent at 26 readers when its own worked example calls it zero, and
+scored the purchase event table at 26 readers when its own worked example calls it zero, and
 would have made every band a count of stored procedures rather than of report exposure.
 ReportRefCount is how many captured report queries name that one object; it is not
 summed here, because two reports naming one view and one report naming two views are
@@ -23,7 +24,8 @@ not the same exposure and the object count is the one the change table asks for.
 
 The bands are a first cut rather than a measured threshold, carried over from the brief:
 none at 0, LOW at 1 to 2, MEDIUM at 3 to 5, MAJOR at 6 or more. Against the four objects
-above they place BopOrderNumber at MEDIUM and both PremiumFct and Member_Policy at
+above they place the order number table at MEDIUM and both the premium fact table and
+the member policy table at
 MAJOR, which is the right ordering, but nothing has yet calibrated where LOW should stop
 against how much work a real change costs.
 
@@ -36,31 +38,32 @@ all of them. That corpus does not cover the estate. 159 of 409 non-personal data
 return no query text on any route, recorded in the AB#92316 folder's Downstream Report
 Inventory rather than in _SqlCatalog's own README, which the brief and DESIGN.md both
 cite for it and which does not carry the figure. Unread is not no, so that zero reads
-unmeasured. The design's worked example row calls cust.PurchaseEvent "none, 0 readers";
+unmeasured. The design's worked example row calls the purchase event table "none, 0 readers";
 on the real columns it is "unmeasured, 0 readers", and it is exactly the row the rule
 exists to protect.
 
 Which blind spots force unmeasured. The script always prints a blind spots block, and
 two of its lines never discriminate between one run and another. The unresolved and
-ambiguous edge counts are a property of the whole target: 154 and 1 on both sdproddw
-runs, 679 and 166 on both prddb09 runs. The dynamic-SQL residual is not constant, since
+ambiguous edge counts are a property of the whole target: 154 and 1 on both warehouse
+runs, 679 and 166 on both runs against the main production server. The dynamic-SQL
+residual is not constant, since
 it drops the objects whose definition text names the seed, and it measured 111 for
-dbo.Member_Policy against 153 for dbo.BopOrderNumber on prddb09 on the same day. It
+the member policy table against 153 for the order number table on the same day. It
 still cannot set the flag, for the different reason that it is above zero on every run
 of both targets, so honouring it would mark the whole estate unmeasured and the column
 would stop distinguishing anything. Both are named here as standing limits and neither
 is per-run evidence. The script has an object-specific version of the edge line, the
 cross-database and linked-server edges leaving from INSIDE this closure, and that one is
-honoured: it fired at 386 for dbo.Member_Policy and did not fire for the other three, so
+honoured: it fired at 386 for the member policy table and did not fire for the other three, so
 it separates a closure that really stops at a database boundary from one that does not.
 
 The script's multi-schema note is the same shape and gets the same treatment. It prints
-"3 object name(s) exist in more than one schema" on every sdproddw run whatever the
+"3 object name(s) exist in more than one schema" on every warehouse run whatever the
 seed, so the note itself is not evidence about this object. The seed-specific version is,
 and it is checked here against the catalog rather than read off the console: the bare
 name the closure actually walks on is looked up across objects, tables and dependency
-edges, and a name carried by more than one schema sets the flag. PremiumFct is a table in
-both dbo and stg on sdproddw, so dbo.PremiumFct comes back dark for that reason with its
+edges, and a name carried by more than one schema sets the flag. The premium fact table
+exists in two schemas on the warehouse, so it comes back dark for that reason with its
 26 readers intact.
 
 The remaining dark tests are the degraded text scan, a weak-evidence lead sitting in the
@@ -75,9 +78,10 @@ zero stands and only a zero is disarmed.
 The schema is not honoured by the script and has to be honoured here. Line 74 of
 Find-ImpactedObjects.ps1 splits a schema-qualified seed on the dot and keeps the last
 part, so every seed is a bare name from there on and the closure is walked on an
-adjacency keyed on bare names. Measured 2026-09-09: totallyfake.PremiumFct returned a
-closure byte-identical to dbo.PremiumFct's, and zzz.PurchaseEvent returned a confident
-answer over cust.PurchaseEvent's real 26 objects. The CSV's Root column records the bare
+adjacency keyed on bare names. Measured 2026-09-09: the premium fact table asked for
+under a schema that does not exist returned a closure byte-identical to the real one's,
+and the purchase event table asked for the same way returned a confident answer over
+its real 26 objects. The CSV's Root column records the bare
 name too, so nothing in the output shows the substitution happened. So a schema-qualified
 name is checked against the target's own catalog before the script is run at all, and a
 schema the catalog does not hold for that bare name is refused rather than quietly
@@ -104,21 +108,25 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-import threads
+import desksite
 
-# The repo root and the offline script under it. Module level so a test can rebind
-# either without a second knob. The root comes from threads.find_repo_root, which reads
-# the .git marker, because counting parents from this file was right only while the
-# package sat exactly three levels down and produced a plausible wrong path anywhere
-# else. This constant stays separate from threads.REPO on purpose: rebinding one must
-# never move the other.
-REPO = threads.find_repo_root(__file__)
-SCRIPT = REPO / "_SqlCatalog" / "_scripts" / "Find-ImpactedObjects.ps1"
+# The checkout that holds the SQL catalog, and the offline script under it. Module level
+# so a test can rebind any of them without a second knob. The checkout is catalog.repo in
+# the site config. It used to be the checkout this package sits in, found by its .git
+# marker, which was right only while the desk lived in the same repository as the catalog.
+# A machine with no catalog has no catalog.repo, all three names are None, and readers()
+# answers every lookup unmeasured with NO_CATALOG as its reason.
+_CATALOG_REPO = desksite.siteconfig.get("catalog.repo")
+REPO = Path(_CATALOG_REPO) if _CATALOG_REPO else None
+SCRIPT = REPO / "_SqlCatalog" / "_scripts" / "Find-ImpactedObjects.ps1" if REPO else None
 
 # The catalog itself, one directory per instance, read here only to answer which schemas
 # carry a given bare name. Every file named is a local CSV; nothing in this module opens
 # a connection.
-CATALOG = REPO / "_SqlCatalog"
+CATALOG = REPO / "_SqlCatalog" if REPO else None
+
+# What the Impact column says on a machine where no catalog is configured.
+NO_CATALOG = "no catalog is configured on this machine"
 
 # (file, schema column, name column) for each place a name can appear, matching the
 # three-way existence test the script makes at its own line 151. A table seed appears in
@@ -128,14 +136,16 @@ CATALOG_SOURCES = (("objects.csv", "SchemaName", "ObjectName"),
                    ("tables.csv", "SchemaName", "ObjectName"),
                    ("dependencies.csv", "RefSchema", "RefEntity"))
 
-# The script's own ValidateSet. Checked here so an unknown target is named by us rather
-# than arriving as a PowerShell parameter binding error with no object in it.
-TARGETS = ("prddb09", "sdproddw", "e20", "e21", "e50")
+# The script's own ValidateSet, which is catalog.targets in the site config. Checked here
+# so an unknown target is named by us rather than arriving as a PowerShell parameter
+# binding error with no object in it.
+TARGETS = tuple(desksite.siteconfig.get("catalog.targets", []) or [])
 
-# The warehouse, which is where the change table's database rows have landed so far. A
-# caller with a different target passes it; nothing guesses across all five, because
-# five closures is five answers and the column holds one.
-DEFAULT_TARGET = "sdproddw"
+# The target a caller who names none gets, catalog.default_target in the site config,
+# which is where the change table's database rows have landed so far. A caller with a
+# different target passes it; nothing guesses across every target, because five closures
+# is five answers and the column holds one.
+DEFAULT_TARGET = desksite.siteconfig.get("catalog.default_target")
 
 # Lowest count in each band, highest band first. A first cut, per the docstring.
 BANDS = ((6, "MAJOR"), (3, "MEDIUM"), (1, "LOW"))
@@ -166,8 +176,9 @@ _DEGRADED_SCAN = ("no definition text stored for",
                   "read no definitions at all")
 _LEAVING_INSIDE = "leaving from inside this closure"
 
-# The closure runs in seconds offline, 4.8 on sdproddw and longer on prddb09 where 2,977
-# definitions are read. The ceiling is here so a hung shell cannot hold the close open.
+# The closure runs in seconds offline, 4.8 on the warehouse and longer on the main
+# production server, where 2,977 definitions are read. The ceiling is here so a hung shell
+# cannot hold the close open.
 TIMEOUT_SECONDS = 300
 
 
@@ -255,7 +266,7 @@ def _count_csv(csv_path):
     Ungraded rows are the third number because the script emits an empty IsReportFacing
     at its own line 351 for any closure member it could not match to a record in
     objects.csv, and such a row is an object nobody has judged rather than an object
-    judged not to be a reader. One of the 623 rows in the dbo.Member_Policy closure is
+    judged not to be a reader. One of the 623 rows in the member policy table's closure is
     one. Counting it silently as a non-reader is how a small closure holding a real
     reader could be understated with no signal at all, so it sets dark instead.
 
@@ -302,7 +313,13 @@ def _run_script(object_name, target, csv_path):
     The schema check runs before the shell, because the script cannot make it: it splits
     the schema off the seed and never looks at it again, so an unchecked bad schema comes
     back as another schema's closure with nothing in the output saying so.
+
+    With no catalog configured there is nothing to run and nothing to read, and that is
+    said before the target is looked at, since on such a machine every target is unknown
+    and the honest reason is the missing catalog rather than the name that was asked for.
     """
+    if SCRIPT is None or CATALOG is None:
+        raise Unavailable(NO_CATALOG)
     if target not in TARGETS:
         raise Unavailable(
             "target %r is not one the catalog holds; the script accepts %s"

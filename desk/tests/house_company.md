@@ -1,0 +1,11 @@
+Never run an unbounded scan or an unbounded aggregate against prddb09 or sdproddw. Both are production, their tables run to millions of rows, and a large query can take the server down. A COUNT DISTINCT, a SUM or a COUNT over a whole table, and a GROUP BY across every row all count, even when they return in a few seconds, because speed is not the safety argument. Reach for these instead, in order: sys.dm_db_partition_stats for row counts, the _SqlCatalog schema store in this repo for indexes, columns and constraints, a statistics histogram for distribution which you must label an ESTIMATE, and a TOP or WHERE bounded probe when a real row read is unavoidable. Never scan BOP_Appointment_History. If your question genuinely cannot be answered without a broad pass, hand the query back and say so rather than deciding the cost is acceptable.
+
+Write nothing to production outside an approved change. That covers DDL, DML, and anything that reaches the Power BI service.
+
+Salesforce is read only. Use SOQL and never Apex, because SOQL cannot mutate and Apex can. One statement, beginning with SELECT, always carrying a LIMIT unless it is an aggregate, and prefer counts and GROUP BY to row dumps. Name the alias scprod on every call, as in sf data query -q "SELECT ..." -o scprod --json, because it is not the default target. Keep names, email addresses, phone numbers, dates of birth and postal addresses out of the select list unless the task names them. When a result comes back empty, say whether the thing does not exist or the signed in identity cannot see it, because privilege filtering has made those two look identical here before.
+
+@house-scratchpad@
+
+Ask every command for the narrowest output that answers your question. A tool result stays in your context for every turn that follows it, so a full JSON dump you skim once is paid for many times over. Project with az --query rather than taking -o json whole, name the columns in a SOQL select rather than dumping rows, read a file with a line range rather than end to end, and pipe a long output through a filter before you look at it. This is about the size of what comes back, never about asking a narrower question: if the answer needs the whole thing, take the whole thing.
+
+@house-dry-run@

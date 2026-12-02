@@ -6,8 +6,9 @@ lives at <desk root>/threads/<key>.md and carries four fixed headings in a fixed
 Rulings, Traps, Waiting on me and Blocked on a person. Beside the threads folder sits
 status.md, the running log of screens the desk printed for that concern.
 
-State lives outside any checkout, in DESK_ROOT (C:/Git/desk unless the DESK_ROOT
-environment variable says otherwise), one folder per concern. A concern is one desk's
+State lives outside any checkout, in DESK_ROOT, one folder per concern. The root is the
+DESK_ROOT environment variable when it is set, else desk.root in the site config, else the
+desk folder under the home folder. A concern is one desk's
 worth of state, and each holds a concern.json naming the repository its stations run in.
 Several desks can run at once because each one calls use(concern) for its own folder
 and no two share a file. There is no default concern: root() raises until use or
@@ -42,7 +43,7 @@ reads the bare name at call time rather than closing over a value taken at impor
 so rebinding threads.DESK_ROOT and calling open_concern redirects every path this module
 computes.
 
-Mirrors _Tooling/work/tests in its import shape: there is no __init__.py at the package
+Mirrors the work suite in its import shape: there is no __init__.py at the package
 root, so pytest inserts this directory onto sys.path and `import threads` resolves
 threads.py directly, the same way `import run_record` resolves there. Module names
 across the two directories stay distinct on purpose.
@@ -96,6 +97,8 @@ import time
 import warnings
 from pathlib import Path
 
+import desksite
+
 # How far above the package a .git may sit and still be read as this package's own
 # checkout. Three covers both layouts in use, <repo>/desk and <repo>/_Tooling/desk, with
 # one level of slack. Anything deeper is a copy that wandered, not a layout.
@@ -105,8 +108,11 @@ NEAR = 3
 def find_repo_root(start=None):
     """The checkout this package sits in, found by the .git marker close above it.
 
-    Kept for impact.py, which reads the SQL catalog out of the checkout the code itself
-    lives in. It plays no part in where desk state is stored. A marker within NEAR levels
+    Nothing in the package calls it now. impact.py used it to find the SQL catalog and
+    takes catalog.repo from the site config instead, since the checkout this code lives in
+    is no longer the one that holds the catalog. It is kept for a caller that needs the
+    package's own checkout, and it plays no part in where desk state is stored. A marker
+    within NEAR levels
     is the root; one only further up means the package is sitting inside a checkout it
     does not belong to, which raises; no marker anywhere falls back to three parents up.
     """
@@ -124,8 +130,10 @@ def find_repo_root(start=None):
     return here.parent.parent.parent
 
 
-# Resolved absolute at import, so a later chdir cannot move where the state lives.
-DESK_ROOT = Path(os.environ.get("DESK_ROOT") or r"C:\Git\desk").resolve()
+# Resolved absolute at import, so a later chdir cannot move where the state lives. The
+# DESK_ROOT environment variable wins, then desk.root in the site config, then the desk
+# folder under the home folder; siteconfig.desk_root reads them in that order.
+DESK_ROOT = desksite.siteconfig.desk_root().resolve()
 
 # A letter or digit first, so a name cannot start with a hyphen and read as a flag.
 _CONCERN = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
@@ -785,7 +793,42 @@ def locked(path):
         yield
     finally:
         os.close(fd)
-        _remove(str(lock))
+        _release_lock(str(lock))
+
+
+# Half a second at most for a release that is refused, the same budget a refused replace
+# gets, because the thing in the way is the same: another handle open on the file for the
+# length of one short read.
+_RELEASE_ATTEMPTS = 50
+_RELEASE_PAUSE = 0.01
+
+
+def _release_lock(lock):
+    """Delete the lock file its holder is done with, waiting out a reader that has it open.
+
+    A waiter that has contended for half a second opens the lock file to read the holder's
+    process id, and Windows refuses a delete while another handle is open on the file. A
+    release that landed in that moment failed, the failure was swallowed, and the lock
+    stayed behind with a live process id in it, so nothing could break it and every later
+    writer in that process waited out its whole budget and raised. Measured 2026-12-01 on
+    a loaded machine: 134 of 160 concurrent appends timed out behind a lock whose holder
+    had already finished, and the run took ten minutes to say so.
+
+    The reader holds the file for one short read, so the delete is tried again for up to
+    half a second. A lock that is already gone is released. One that still cannot be
+    deleted after that is left, as it always was, and the next process to want it breaks
+    it once this one has exited.
+    """
+    for _ in range(_RELEASE_ATTEMPTS):
+        try:
+            os.unlink(lock)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            time.sleep(_RELEASE_PAUSE)
+        except OSError:
+            return
 
 
 def _blank_sections():

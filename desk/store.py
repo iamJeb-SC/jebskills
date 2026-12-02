@@ -10,8 +10,8 @@ RUNS_DIR for four days at phase orphaned with nothing anywhere reporting it. So 
 lists both directories, and stuck() is what makes a crashed run visible.
 
 Nothing here writes. Every function lists, reads and returns, so there is no atomicity,
-no locking and no temp file anywhere in this module. The writer is _Tooling/work, which
-owns both directories and every rule about what may move between them.
+no locking and no temp file anywhere in this module. The writer is the work package beside
+this one, which owns both directories and every rule about what may move between them.
 
 RUNS_DIR, FINISHED_DIR and STALE_HOURS are rebound here as module level names, the way
 threads.REPO and seen.REPO are, and every function below reads the bare name at call
@@ -19,8 +19,9 @@ time rather than closing over a value taken at import time. A test rebinds the t
 directories to a temp tree and gets the whole module redirected with no second knob, and
 nothing here can be made to touch the real store by accident.
 
-They are imported from the repo copy at _Tooling/work rather than from the installed
-copy at C:\Users\jon.eberly\.claude\hooks\work, which install_hooks.py writes. The
+They are imported from the repo copy, the work folder beside this package, rather than
+from the installed copy under the user's .claude/hooks/work, which install_hooks.py
+writes. The
 installed copy is a snapshot: it will not carry the hands field until that installer is
 re-run, so a desk reading it would be reading a module older than the checkout it is
 serving. sys.path is only half of that, because an already imported run_record is served
@@ -46,12 +47,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-# The repo's own _Tooling/work, next to this package, inserted ahead of anything else so
+# The repo's own work folder, next to this package, inserted ahead of anything else so
 # the checkout wins over any copy that happens to be on the path already.
 _WORK_DIR = Path(__file__).resolve().parent.parent / "work"
 if str(_WORK_DIR) not in sys.path:
     sys.path.insert(0, str(_WORK_DIR))
 
+import desksite
 import run_record
 
 # sys.path decides nothing once a module of that name is already imported, and this one
@@ -418,7 +420,9 @@ def _name_for(rec):
     such rather than as an empty string.
     """
     item = rec.get("item")
-    return "the record for AB#%s" % (item,) if item else "a record carrying no item"
+    if not item:
+        return "a record carrying no item"
+    return "the record for %s" % (desksite.item_label(item),)
 
 
 def sweep_dead():
@@ -464,4 +468,5 @@ def sweep_dead():
                 live.add(value)
     if not live:
         return ["sweep did not run: the listing named no live session"]
-    return ["AB#%s: %s" % (item, what) for item, what in run_record.sweep_dead(live)]
+    return ["%s: %s" % (desksite.item_label(item), what)
+            for item, what in run_record.sweep_dead(live)]

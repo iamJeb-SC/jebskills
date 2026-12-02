@@ -28,10 +28,15 @@ line. A parentless tool process of ORPHAN_MIN_BYTES or more whose parent is prov
 goes on it too. The calling session's own tree, found by walking up from this process and
 from the session pid in CLAUDE_PID, is never a stray. Nothing is decided by age.
 
-    py -X utf8 C:/Git/PowerBI/_Tooling/desk/strays.py check [--json]
+    py -X utf8 strays.py check [--json]
 
-Exit 0 when the check ran, strays or not, and 2 when the process read failed, because then
+with strays.py named by its full path in the desk folder of the tooling checkout. Exit 0
+when the check ran, strays or not, and 2 when the process read failed, because then
 neither sessions nor orphans could be checked.
+
+The process and memory reads are Windows calls. On any other platform each one raises
+saying it is not available there, which gather() turns into that read's error, so the
+check reports that it could not look rather than failing to import.
 """
 
 import argparse
@@ -45,9 +50,12 @@ import threading
 import time
 from pathlib import Path
 
-# Kept equal to dispatch.SHIM by a test; written out here so that a check does not import
-# dispatch and everything dispatch imports.
-SHIM = r"C:\Users\jon.eberly\AppData\Roaming\node-terminal\canvas-control\nodeterm.sh"
+import desksite
+
+# The same value dispatch.SHIM holds, and a test keeps the two equal. It is taken from
+# desksite, which reads the site config and nothing else, so that a check does not import
+# dispatch and everything dispatch imports. None on a machine with no canvas.
+SHIM = desksite.SHIM
 
 READ_TIMEOUT = 15
 HOST_EXE = "nodeterm-session-host.exe"
@@ -120,7 +128,7 @@ def read_processes():
     Fields a process refuses (access denied on system and service processes) stay None.
     """
     if os.name != "nt":
-        raise OSError("the process read needs Windows")
+        raise OSError("the process read is not available on this platform; it needs Windows")
     import ctypes
     from ctypes import wintypes
 
@@ -261,7 +269,7 @@ def read_processes():
 
 def read_memory():
     if os.name != "nt":
-        raise OSError("the memory read needs Windows")
+        raise OSError("the memory read is not available on this platform; it needs Windows")
     import ctypes
     from ctypes import wintypes
 
@@ -283,7 +291,9 @@ def read_memory():
 
 
 def _nodeterm_dir():
-    return Path(os.environ.get("APPDATA") or os.path.expanduser(r"~\AppData\Roaming")) / "node-terminal"
+    roaming = os.environ.get("APPDATA")
+    base = Path(roaming) if roaming else desksite.siteconfig.home() / "AppData" / "Roaming"
+    return base / "node-terminal"
 
 
 def read_log(path=None):
@@ -343,7 +353,12 @@ def read_canvas():
     in _CANVAS_CHILD so that main can stop it with everything it started (the shim runs curl)
     when the read is still running at the deadline. It times out one second before the
     shared deadline on its own, and then stops itself and does not wait on the pipes.
+
+    A machine with no canvas shim has no canvas to list, and the read raises saying so
+    without starting anything.
     """
+    if not SHIM:
+        raise OSError(desksite.NO_CANVAS)
     child = subprocess.Popen(["sh", SHIM, "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, creationflags=0x4 if os.name == "nt" else 0)
     _CANVAS_CHILD["proc"] = child
@@ -418,8 +433,7 @@ def read_msys():
     """Git Bash's view of its own processes from ps -W: {winpid: (msys pid, msys ppid)} for
     every MSYS process, plus the set of live MSYS pids. A Windows process is printed with a
     pid of MSYS_PID_BASE plus its winpid and is left out."""
-    import shutil
-    ps = shutil.which("ps") or r"C:\Program Files\Git\usr\bin\ps.exe"
+    ps = desksite.git_tool("ps")
     done = subprocess.run([ps, "-W"], capture_output=True, timeout=max(1, READ_TIMEOUT - 1),
                           stdin=subprocess.DEVNULL)
     if done.returncode != 0:
@@ -450,7 +464,7 @@ def read_session_files(folder=None):
     """{pid: (sessionId, creation ticks)} from the session files Claude Code keeps per
     running process under ~/.claude/sessions. A missing folder, or a file that still does
     not parse on a second try (it is rewritten often), fails the read."""
-    folder = Path(folder) if folder else Path.home() / ".claude" / "sessions"
+    folder = Path(folder) if folder else desksite.siteconfig.claude_dir() / "sessions"
     if not folder.is_dir():
         raise OSError("no session folder at %s" % folder)
     found, bad = {}, []
@@ -823,7 +837,7 @@ def _mb(size):
 
 def _record_label(rec):
     item = _norm_key(rec.get("item"))
-    return "AB#%s phase %s" % (item or "?", rec.get("phase") or "unknown")
+    return "%s phase %s" % (desksite.item_label(item or "?"), rec.get("phase") or "unknown")
 
 
 def _host_cutoff(events, host):

@@ -1,24 +1,27 @@
 r"""Link Jon's skills directory at the desk, so /desk resolves to this repository.
 
-Mirrors _Tooling/work/install/install_hooks.py in style, and touches exactly one path.
-The desk needs no hook: a station talks to it by session message, so this script
-writes no settings.json entry and touches nothing but the one link.
+Mirrors work/install/install_hooks.py in style, and touches exactly two paths, the
+desk's link and the board's. The desk needs no hook: a station talks to it by session
+message, so this script writes no settings.json entry and touches nothing but the links.
 
-The link is a junction rather than a true symbolic link, which is what the /work
-skill's own link already is: measured 2026-09-10, Get-Item reports LinkType
-Junction on C:\Users\jon.eberly\.claude\skills\work. That is not a style
+On Windows the link is a junction rather than a true symbolic link, which is what the
+/work skill's own link already is: measured 2026-09-10, Get-Item reports LinkType
+Junction on the work link in the same skills folder. That is not a style
 preference. A directory symbolic link needs either Developer Mode or an elevated
-process, and on this machine neither holds, so os.symlink fails with WinError 1314,
-"A required privilege is not held by the client". A junction to a local volume
-needs no privilege at all, so Jon can run this himself from an ordinary terminal.
-Both kinds read the same way to Python and to the skill loader.
+process, and on the machine this was written on neither holds, so os.symlink fails with
+WinError 1314, "A required privilege is not held by the client". A junction to a local
+volume needs no privilege at all, so Jon can run this himself from an ordinary terminal.
+Both kinds read the same way to Python and to the skill loader. Anywhere else there is
+no junction and no such privilege, so the link is made with os.symlink.
 
 It refuses rather than overwrites. Anything already sitting at the link path that
 is not already a junction to this repository is left exactly as it is and
 reported, because the alternative is a script that can delete a real directory of
 somebody's work on the strength of a name collision.
 
-The source path is the main checkout rather than any worktree on purpose. A
+The source is the folder this file stands in and the links go under the skills folder
+of the user's home, which siteconfig names, so nothing here spells a machine path. Run
+it from the main checkout rather than from a worktree on purpose. A
 worktree comes and goes with the branch it was cut for, and a skill that
 disappears when a branch is finished is worse than one that has to wait for a
 merge.
@@ -28,12 +31,14 @@ import os
 import subprocess
 from pathlib import Path
 
-SOURCE = Path(r"C:\Git\PowerBI\_Tooling\desk")
-LINK = Path(r"C:\Users\jon.eberly\.claude\skills\desk")
+import desksite
+
+SOURCE = Path(__file__).resolve().parent
+LINK = desksite.siteconfig.skills_dir() / "desk"
 # The /desk-board command is a second skill in its own folder beside the desk, so it lands
 # with the board on a merge, and it is linked the same way.
 BOARD_SOURCE = SOURCE / "desk-board"
-BOARD_LINK = Path(r"C:\Users\jon.eberly\.claude\skills\desk-board")
+BOARD_LINK = desksite.siteconfig.skills_dir() / "desk-board"
 
 
 def link_target(path):
@@ -73,6 +78,25 @@ def make_junction(source, link):
         raise SystemExit("mklink failed for %s: %s" % (link, detail))
 
 
+def make_link(source, link, windows=None):
+    """Create the link the platform has: a junction on Windows, a symbolic link elsewhere.
+
+    windows is read from os.name unless a caller passes it, which is how a test drives the
+    other branch without changing what the rest of the process believes about the platform.
+    A symbolic link that cannot be made raises SystemExit carrying the reason, the way a
+    failed mklink does.
+    """
+    if windows is None:
+        windows = os.name == "nt"
+    if windows:
+        make_junction(source, link)
+        return
+    try:
+        os.symlink(str(source), str(link), target_is_directory=True)
+    except OSError as exc:
+        raise SystemExit("symlink failed for %s: %s" % (link, exc))
+
+
 def install(source=SOURCE, link=LINK):
     """Put a junction at `link` pointing at `source`, or refuse and say why.
 
@@ -103,7 +127,7 @@ def install(source=SOURCE, link=LINK):
             "way by hand, then run this again." % (link, kind))
 
     link.parent.mkdir(parents=True, exist_ok=True)
-    make_junction(source, link)
+    make_link(source, link)
     return "created"
 
 

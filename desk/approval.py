@@ -16,7 +16,8 @@ from pathlib import Path
 import dispatch
 import threads
 
-SHIM = r"C:\Users\jon.eberly\AppData\Roaming\node-terminal\canvas-control\nodeterm.sh"
+# The same shim dispatch calls, and None on a machine with no canvas.
+SHIM = dispatch.SHIM
 NOT_STATED = "not stated"
 LABEL_MAX = 80
 
@@ -274,11 +275,16 @@ def write(ask):
 
 
 def show_line(path):
-    """The nodeterm shim line that shows the page on the canvas.
+    """The nodeterm shim line that shows the page on the canvas, or None with no canvas.
 
     The path goes in with forward slashes and passes the same quoting check canvas_line
-    uses, so a character that would expand inside the double quotes is refused.
+    uses, so a character that would expand inside the double quotes is refused. On a
+    machine with no canvas shim there is no line to run and the answer is None, after the
+    same check, and the desk prints the path as it does in a session with no canvas
+    control.
     """
     posix = Path(path).as_posix()
     posix = dispatch._safe_in_a_name("an approval page path", posix)
+    if not SHIM:
+        return None
     return 'sh "%s" show-web --file "%s"' % (SHIM, posix)

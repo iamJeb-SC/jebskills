@@ -1,8 +1,9 @@
 r"""The desk board: a read-only live view of every desk concern, served on localhost.
 
-    py -X utf8 C:/Git/PowerBI/_Tooling/desk/board.py serve [--port N] [--detach]
-    py -X utf8 C:/Git/PowerBI/_Tooling/desk/board.py probe [--port N]
+    py -X utf8 board.py serve [--port N] [--detach]
+    py -X utf8 board.py probe [--port N]
 
+with board.py named by its full path in the desk folder of the tooling checkout.
 launch-board.cmd beside this file is what the /desk-board command and the Desk board custom
 agent run: it reuses a board already on the port or starts one with serve --detach.
 
@@ -39,6 +40,11 @@ desk is live when its pid is running and the process creation time equals procSt
 when the pid is gone or now belongs to a different process, and unknown when a field is
 missing or the creation time cannot be read. nodeterm's agent-status.json joins a session
 to a node id and its context percent.
+
+The tracker is the one the site config names. The board has a reader for one kind, and
+with any other kind, or none, it runs as it does under --no-ado: no title cache is made,
+no token is asked for, ado_read is never imported, a thread's title is its key, the page
+drops its tracker column and its header says no tracker is configured.
 """
 
 import argparse
@@ -50,7 +56,6 @@ import http.server
 import json
 import os
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -63,6 +68,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+import desksite  # noqa: E402
 import threads  # noqa: E402
 import store  # noqa: E402
 import screen  # noqa: E402
@@ -99,13 +105,19 @@ PROBE_EXIT = {"board": 0, "other": 1, None: 3}
 # WSAEADDRINUSE, and WSAEACCES, which Windows gives for a port held exclusively or reserved.
 _HELD_ERRNOS = {errno.EADDRINUSE, errno.EACCES, 10048, 10013}
 
-REGISTRY_DIR = Path.home() / ".claude" / "sessions"
-AGENT_STATUS = (Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+_HOME = desksite.siteconfig.home()
+REGISTRY_DIR = desksite.siteconfig.claude_dir() / "sessions"
+AGENT_STATUS = (Path(os.environ.get("APPDATA") or (_HOME / "AppData" / "Roaming"))
                 / "node-terminal" / "agent-status.json")
-CACHE_DIR = (Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+CACHE_DIR = (Path(os.environ.get("LOCALAPPDATA") or (_HOME / "AppData" / "Local"))
              / "deskboard")
 ADO_CACHE_NAME = "ado-cache.json"
-ADO_ORG = "https://sevencorners.visualstudio.com/"
+# The tracker's address and kind, from the site config. The address is None and the kind
+# is none on a machine with no tracker, and _tracker_on() then keeps every reader below
+# switched off.
+ADO_ORG = desksite.TRACKER_ORG
+TRACKER_KIND = desksite.TRACKER_KIND
+NO_TRACKER_LINE = "no tracker is configured"
 
 SWEPT_LINE = ("not run: the board is read-only and never sweeps; the desk's resume and "
               "/desk check do")
@@ -412,7 +424,8 @@ def read_agent_status():
 
 
 def _shim_path():
-    return Path(dispatch.SHIM)
+    """The canvas shim as a path, or None on a machine that has none."""
+    return Path(dispatch.SHIM) if dispatch.SHIM else None
 
 
 def read_shim_list():
@@ -425,8 +438,8 @@ def read_shim_list():
     if not os.environ.get("NODETERM_CANVAS_CONTROL"):
         return {"rows": {}, "error": "this process has no nodeterm canvas control"}
     shim = _shim_path()
-    sh = shutil.which("sh") or r"C:\Program Files\Git\usr\bin\sh.exe"
-    if not shim.is_file() or not Path(sh).is_file():
+    sh = desksite.git_tool("sh")
+    if shim is None or not shim.is_file() or not Path(sh).is_file():
         return {"rows": {}, "error": "no shim or no sh to run it with"}
     # The shim makes and removes a temp file with mktemp on every call, so its temp folder
     # is the board's own cache folder rather than the shared one.
@@ -508,7 +521,13 @@ class AdoCache:
         return self._token
 
     def refresh(self, keys):
-        """Read title and state for every numeric key, and save the cache."""
+        """Read title and state for every numeric key, and save the cache.
+
+        With no tracker configured nothing is read and nothing is saved, whoever made the
+        cache, so there is no route from here to ado_read on such a machine.
+        """
+        if not _tracker_on():
+            return {}, {}
         keys = sorted({str(k) for k in keys if str(k).isdigit()}, key=int)
         now = dt.datetime.now().isoformat(timespec="seconds")
         got, errors = {}, {}
@@ -558,6 +577,41 @@ class AdoCache:
             with self.lock:
                 self.last["error"] = "cache not saved: %s" % (exc,)
         return got, errors
+
+
+class NoTracker:
+    """What stands in for the title cache when no tracker the board can read is configured.
+
+    It answers the calls the rest of the board makes of AdoCache and reads nothing: no
+    cache file, no token and no import of ado_read. Every key comes back unknown, so a
+    thread's title is its key, refresh does nothing, and the snapshot carries the line
+    saying no tracker is configured.
+    """
+
+    version = 0
+
+    def get(self, key):
+        return None
+
+    def snapshot(self):
+        return {"last": {"at": None, "error": NO_TRACKER_LINE, "count": 0}, "count": 0}
+
+    def refresh(self, keys):
+        return {}, {}
+
+
+def _tracker_on():
+    """True when the site config names a tracker this board has a reader for.
+
+    Read off the module level names at call time, so a test that rebinds TRACKER_KIND or
+    ADO_ORG moves every reader at once.
+    """
+    return TRACKER_KIND == desksite.READABLE_TRACKER and bool(ADO_ORG)
+
+
+def _title_cache():
+    """The cache a build reads titles from: AdoCache with a tracker, NoTracker without."""
+    return AdoCache() if _tracker_on() else NoTracker()
 
 
 def open_numeric_keys():
@@ -737,6 +791,10 @@ def _gather(name, sp, ado, now):
         "hands": hands_rows,
         "decisions": decisions,
     }
+    if not _tracker_on():
+        # The key is only there when there is no tracker, so a model built with one is
+        # exactly the model it always was, and the renderer says what was not read.
+        model["tracker"] = desksite.NO_TRACKER
 
     window = now - dt.timedelta(hours=LANDED_WINDOW_HOURS)
     recent = _returned(sp, window, keys)
@@ -753,7 +811,7 @@ def build(concern):
 
     A fresh store pass and the ADO cache as it sits on disk. Writes nothing.
     """
-    model, _ = _gather(concern, store_pass(), AdoCache(), dt.datetime.now())
+    model, _ = _gather(concern, store_pass(), _title_cache(), dt.datetime.now())
     return model
 
 
@@ -856,7 +914,7 @@ def _desk(name, desk_sessions, registry, agents, shim, now):
 
 
 def _ado_view(key, ado, now):
-    if not key.isdigit():
+    if not key.isdigit() or not _tracker_on():
         return {"url": None, "state": None, "read_age": None, "error": None}
     cached = ado.get(key) or {}
     project = cached.get("project")
@@ -873,7 +931,7 @@ def _ado_view(key, ado, now):
 def build_board(ado=None, shim=None, port=PORT):
     """Every concern's model and row, for the JSON endpoint and the page."""
     now = dt.datetime.now()
-    ado = ado if ado is not None else AdoCache()
+    ado = ado if ado is not None else _title_cache()
     shim = shim if shim is not None else {"rows": {}, "error": "not asked"}
     sp = store_pass()
     registry = read_registry()
@@ -918,7 +976,7 @@ def build_board(ado=None, shim=None, port=PORT):
     return {"generated": now.isoformat(timespec="seconds"), "port": port,
             "poll_seconds": POLL_SECONDS, "concerns": rows,
             "shim": {"error": shim.get("error"), "rows": len(shim.get("rows") or {})},
-            "ado": ado.snapshot()}
+            "ado": ado.snapshot(), "tracker": _tracker_on()}
 
 
 def _minute():
@@ -968,7 +1026,7 @@ class Board:
     """The cached board, rebuilt on request only when the signature moved."""
 
     def __init__(self, ado=None, shim_reader=read_shim_list, port=PORT):
-        self.ado = ado if ado is not None else AdoCache()
+        self.ado = ado if ado is not None else _title_cache()
         self.port = port
         self.lock = threading.Lock()
         self.build_lock = threading.Lock()
@@ -1235,7 +1293,7 @@ def serve(port=PORT, ado_thread=True, title=None):
     if title and os.name == "nt":
         ctypes.WinDLL("kernel32").SetConsoleTitleW(title)
     stop = threading.Event()
-    if ado_thread:
+    if ado_thread and _tracker_on():
         threading.Thread(target=_ado_loop, args=(board, stop), daemon=True,
                          name="deskboard-ado").start()
     sys.stderr.write("desk board on http://localhost:%d/ (Ctrl+C stops it)\n" % port)
@@ -1266,7 +1324,14 @@ def detach(port=PORT, ado_thread=True, wait=DETACH_WAIT_SECONDS):
     The child runs the same checks as serve and its console closes when it refuses, so its
     exit code and a probe of the port are what say why. A failure is called only when a probe
     made after the child exited finds no board, so a child that lost a cold-start race to
-    another launcher's board still returns 0."""
+    another launcher's board still returns 0.
+
+    A console of its own is a Windows thing, and so are the two subprocess names this
+    uses, so anywhere else it says so in one line and returns 1 having started nothing."""
+    if os.name != "nt":
+        sys.stderr.write("serve --detach is not available on this platform; run board.py "
+                         "serve in a terminal of its own instead\n")
+        return 1
     args = [sys.executable, "-X", "utf8", str(Path(__file__).resolve()), "serve",
             "--port", str(port), "--title", SERVER_TITLE]
     if not ado_thread:
@@ -1476,11 +1541,16 @@ function concernBody(c) {
   var m = c.model || {}, x = c.extras || {}, ado = c.ado || {};
   var box = el("div", {cls: "body"});
   box.appendChild(el("h3", {text: "Threads"}));
-  box.appendChild(table(["item", "title", "ADO state", "age", "out", "back", "status", "", ""], m.threads, function (t) {
+  // With no tracker configured the state column is left out rather than drawn empty.
+  var threadCols = ["item", "title", "ADO state", "age", "out", "back", "status", "", ""];
+  if (!tracked) threadCols.splice(2, 1);
+  box.appendChild(table(threadCols, m.threads, function (t) {
     var a = ado[t.key] || {};
     var state = a.state ? a.state + (a.read_age ? " (" + a.read_age + " ago)" : "") : (a.error ? "not read" : (a.url ? "not read yet" : "slug"));
-    return [itemLink(t.key, a), t.title, state, t.age == null ? "--" : t.age + "d", t.out, t.back, t.status,
+    var cells = [itemLink(t.key, a), t.title, state, t.age == null ? "--" : t.age + "d", t.out, t.back, t.status,
             t.blocked ? el("span", {cls: "chip bad", text: "blocked"}) : "", copyBtn("/desk " + t.key)];
+    if (!tracked) cells.splice(2, 1);
+    return cells;
   }, "read the concern's thread files, no thread is open"));
   box.appendChild(el("h3", {text: "Returned since this desk last looked (" + txt(x.cut_point) + ")"}));
   box.appendChild(table(["run", "landed", "phase", "verdict"], m.returned, function (r) {
@@ -1555,16 +1625,19 @@ function concernRow(c) {
   return row;
 }
 
-var last = null;
+var last = null, tracked = true;
 function render(data) {
   if (!data) return;
+  // An older server sends no tracker key, which reads as a tracker being there.
+  tracked = data.tracker !== false;
   var box = document.getElementById("rows");
   var scrollY = window.scrollY;
   box.replaceChildren.apply(box, data.concerns.map(concernRow));
   window.scrollTo(0, scrollY);
   var ado = data.ado && data.ado.last || {};
   document.getElementById("meta").textContent = data.concerns.length + " concerns, built " + data.generated +
-    ", ADO " + (ado.at ? "read " + ado.at : "not read yet") + (ado.error ? " (" + ado.error + ")" : "") +
+    (tracked ? ", ADO " + (ado.at ? "read " + ado.at : "not read yet") + (ado.error ? " (" + ado.error + ")" : "")
+             : ", no tracker is configured") +
     (data.shim && data.shim.error ? ", canvas list: " + data.shim.error : "");
 }
 function poll() {

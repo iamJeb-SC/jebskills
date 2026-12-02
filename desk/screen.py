@@ -37,6 +37,12 @@ last Thursday. The renderer prints what it is handed and labels it age.
 The sections are THREADS, RETURNED, STUCK, SWEPT, YOUR HANDS and DECISIONS, and on the
 final block at close CHANGES as well. The stuck section has a key of its own because a
 run that crashed and never reached the archive is invisible everywhere else.
+
+A model built on a machine with no tracker carries tracker set to none, and the block
+then says so on one line under the header. Nothing else moves. The line is there because
+a title that is only a thread key, and a row with no delta marker, otherwise read as a
+tracker that was asked and had nothing to say. A model without the key prints exactly as
+it always has.
 """
 import datetime as dt
 
@@ -73,6 +79,12 @@ NO_ANSWER = "so this section has no answer rather than nothing to report"
 # fact from the section being empty and has to read differently.
 ABSENT = ("the model carries no %s list, so nothing here was read and this is not "
           "an all clear")
+
+# What the model's tracker key holds when no tracker is configured, spelled out here as
+# UNREADABLE is rather than imported, and the line the block prints for it.
+NO_TRACKER = "none"
+NO_TRACKER_LINE = ("no tracker is configured, so each title is the thread's own key and "
+                   "no item state was read")
 
 # Section titles, in the order the block prints them.
 THREADS = "THREADS"
@@ -170,6 +182,8 @@ def render_status(model, final=False):
     that raises.
     """
     lines = [_header("DESK STATUS", model)]
+    if _text(model.get("tracker")).strip().lower() == NO_TRACKER:
+        lines.append(_note(NO_TRACKER_LINE))
     builds = [_thread_section, _returned_section, _stuck_section, _swept_section,
               _hand_section, _decision_section]
     if final:

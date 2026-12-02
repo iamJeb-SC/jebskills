@@ -57,7 +57,9 @@ station prints the handback in chat instead.
 Three blocks go into every brief and this module writes all three, so an author cannot
 forget one: the house constraints, the file ownership set, and the thread's trap
 register. The house constraints are one module level constant, HOUSE, so there is one
-place to change them.
+place to read them. It is built once at import by house_text, from the generic rules
+kept in this module and, where a site is installed, from the employer's own rules in
+house.md in the site folder, which is where anything naming a host or a tool lives.
 
 Two more strings are constants for a different reason. OWNED_MARKER and DISPATCHED are
 what the desk reads a saved prompt back by when it rebuilds which thread has which files
@@ -76,6 +78,7 @@ import secrets
 import sys
 from pathlib import Path, PurePath, PureWindowsPath
 
+import desksite
 import threads
 
 # run_record is imported from the repo copy next to this package, the way store.py does it.
@@ -111,20 +114,26 @@ _UNSAFE_IN_A_NAME = '"$`\\!'
 
 # The nodeterm canvas shim the canvas line calls and the text the shim prints when the
 # session it runs in has no canvas control. The shim belongs to nodeterm, which rewrites
-# it, and it lives outside the repo; the path was read off this machine on 2026-10-16.
+# it, and it lives outside the repo; desksite reads where from the site config, and
+# approval and strays take the same value, so the three cannot disagree.
 # CANVAS_UNAVAILABLE is copied from the shim's own guard, which echoes "Canvas control is
 # not available in this session (not a nodeterm agent node)." to stderr and exits 1 when
 # NODETERM_CANVAS_CONTROL is empty. It is the one answer that sends the desk to the launch
 # line. The shim's other failures, an endpoint that is unreachable or stale, are a canvas
 # that exists and did not answer, which is retried with the same saved line rather than
 # abandoned for a paste.
-SHIM = r"C:\Users\jon.eberly\AppData\Roaming\node-terminal\canvas-control\nodeterm.sh"
+#
+# SHIM is None on a machine with no canvas at all. canvas_line and plain_line then return
+# _no_canvas_line(), a line that does what the shim's guard does when it is run, so the
+# desk reaches the launch line by the route it already takes in a session with no canvas
+# control and nothing has to know the difference.
+SHIM = desksite.SHIM
 CANVAS_UNAVAILABLE = "Canvas control is not available in this session"
 
 # Git Bash rewrites an argument that looks like a POSIX path before it reaches a native
 # program, and the shim hands the prompt to curl.exe as arg.prompt=<text>. Measured on
 # 2026-10-16 with --dry-run: "/work x" arrived as "C:/Program Files/Git/work x", and a
-# prompt carrying C:/Git/a.md was split at its colons into a Windows path list. The real
+# prompt carrying a drive letter path was split at its colons into a Windows path list. The real
 # ask survived only because "brief: " happens to stop the rewrite, which is luck rather
 # than a rule. MSYS_NO_PATHCONV=1 is not the fix: under it the shim printed nothing and
 # exited 0. Excluding the one argument by its prefix left the prompt whole and the cwd
@@ -222,55 +231,123 @@ DISPATCHED = "## Dispatched"
 # creates a folder with an angle bracket in its name.
 _ITEM_FOLDER = "@item-folder@"
 
-# The house constraints, carried by every brief. Each paragraph is one line on purpose:
-# a paragraph wrapped at a column pastes back wrapped, and these are read by a worker
-# rather than by a person, so the wrapping only costs tokens and readability.
-HOUSE = (
-    "Never run an unbounded scan or an unbounded aggregate against prddb09 or "
-    "sdproddw. Both are production, their tables run to millions of rows, and a large "
-    "query can take the server down. A COUNT DISTINCT, a SUM or a COUNT over a whole "
-    "table, and a GROUP BY across every row all count, even when they return in a few "
-    "seconds, because speed is not the safety argument. Reach for these instead, in "
-    "order: sys.dm_db_partition_stats for row counts, the _SqlCatalog schema store in "
-    "this repo for indexes, columns and constraints, a statistics histogram for "
-    "distribution which you must label an ESTIMATE, and a TOP or WHERE bounded probe "
-    "when a real row read is unavoidable. Never scan BOP_Appointment_History. If your "
-    "question genuinely cannot be answered without a broad pass, hand the query back "
-    "and say so rather than deciding the cost is acceptable.\n"
-    "\n"
-    "Write nothing to production outside an approved change. That covers DDL, DML, and "
-    "anything that reaches the Power BI service.\n"
-    "\n"
-    "Salesforce is read only. Use SOQL and never Apex, because SOQL cannot mutate and "
-    "Apex can. One statement, beginning with SELECT, always carrying a LIMIT unless it "
-    "is an aggregate, and prefer counts and GROUP BY to row dumps. Name the alias "
-    "scprod on every call, as in sf data query -q \"SELECT ...\" -o scprod --json, "
-    "because it is not the default target. Keep names, email addresses, phone numbers, "
-    "dates of birth and postal addresses out of the select list unless the task names "
-    "them. When a result comes back empty, say whether the thing does not exist or the "
-    "signed in identity cannot see it, because privilege filtering has made those two "
-    "look identical here before.\n"
-    "\n"
+# The generic house rules, true on any machine, each one paragraph on one line: a
+# paragraph wrapped at a column pastes back wrapped, and these are read by a worker rather
+# than by a person, so the wrapping only costs tokens and readability. Anything that names
+# an employer's hosts, tables or tools is not here. It is in house.md in the site folder.
+_SCRATCHPAD_RULE = (
     "Write temp files only inside your own subdirectory of the scratchpad directory "
     "named in your system prompt, and never into the repo. Make your own place under "
     "that directory: @item-folder@, and inside that a folder named for yourself, one "
     "short label you pick before you start and keep for the whole run. Two sessions "
     "have already collided over a shared root and one overwrote the other's query "
-    "file.\n"
-    "\n"
+    "file.")
+
+_ENCODED_COMMAND_RULE = (
+    "Never run PowerShell with -EncodedCommand or with -ExecutionPolicy Bypass. A "
+    "virus scanner reads either one as an attack and a person then has to answer for "
+    "the alert. Write the script to a file in your scratchpad folder and run it with "
+    "powershell -NoProfile -File and its full path. Name every scratch file for what "
+    "it does, and never with attack, exploit, payload, redteam, pwn or bypass in the "
+    "name, even when the work is adversarial testing.")
+
+_NARROW_OUTPUT_RULE = (
     "Ask every command for the narrowest output that answers your question. A tool "
     "result stays in your context for every turn that follows it, so a full JSON dump "
-    "you skim once is paid for many times over. Project with az --query rather than "
-    "taking -o json whole, name the columns in a SOQL select rather than dumping rows, "
-    "read a file with a line range rather than end to end, and pipe a long output "
-    "through a filter before you look at it. This is about the size of what comes "
-    "back, never about asking a narrower question: if the answer needs the whole "
-    "thing, take the whole thing.\n"
-    "\n"
+    "you skim once is paid for many times over. Read a file with a line range rather "
+    "than end to end, and pipe a long output through a filter before you look at it. "
+    "This is about the size of what comes back, never about asking a narrower "
+    "question: if the answer needs the whole thing, take the whole thing.")
+
+_DRY_RUN_RULE = (
     "A parse only pre-check is not a dry run. A statement that parses can still be the "
     "wrong statement against the wrong rows, so never report something as verified "
-    "because it compiled."
-)
+    "because it compiled.")
+
+# The generic rules by the marker a house.md places each one with, in the order a brief
+# carries them when there is no house.md at all.
+GENERIC_RULES = {
+    "@house-scratchpad@": _SCRATCHPAD_RULE,
+    "@house-encoded-commands@": _ENCODED_COMMAND_RULE,
+    "@house-narrow-output@": _NARROW_OUTPUT_RULE,
+    "@house-dry-run@": _DRY_RUN_RULE,
+}
+_RULE_MARKER = re.compile(r"@house-[a-z-]+@")
+
+
+def house_text(path=None, required=None):
+    """The house constraints: the generic rules, or a site's house.md laid over them.
+
+    With no file at path, which is every machine with no site folder, the block is the
+    generic rules in GENERIC_RULES order. A house.md is the whole block as that site wants
+    it, in its own order: its paragraphs are carried as written, and a line holding only a
+    marker from GENERIC_RULES is replaced by that rule, so the site says where each generic
+    rule sits among its own and leaves out one it has written its own version of. The one
+    rule a file cannot leave out is the scratchpad rule, which is added at the end when the
+    file did not place it, because it carries the marker _house_for fills and a brief
+    without it tells an agent nothing about where its temp files go.
+
+    A file that is there and cannot be read raises rather than falling back to the generic
+    rules. The company rules are the ones that keep a worker off production, and a brief
+    that quietly lost them would read as a complete one. A marker this module does not
+    know, or one that does not stand alone on its line, raises for the same reason a
+    missing item folder marker does: it would go out to an agent as text.
+
+    required says a missing or empty file is that same failure and not a machine with no
+    site. It is read from desk.house_required in the site config when the caller passes
+    nothing, and a site that has house rules sets it, so an install that copied the site
+    file and lost the house file stops here instead of dispatching without them.
+    """
+    if required is None:
+        required = bool(desksite.siteconfig.get("desk.house_required", False))
+    generic = "\n\n".join(GENERIC_RULES.values())
+    if path is None:
+        return generic
+    missing = ValueError(
+        "the site config says this machine has house rules (desk.house_required) and %s "
+        "is missing or empty, so every brief would go out without them and look "
+        "complete; install the site folder again" % (path,))
+    try:
+        raw = Path(path).read_text(encoding="utf-8-sig")
+    except (FileNotFoundError, NotADirectoryError):
+        if required:
+            raise missing
+        return generic
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(
+            "the house rules file %s is there and could not be read (%s), and a brief "
+            "without it would carry no company rule and look complete; repair or remove "
+            "the file" % (path, exc))
+    lines = []
+    for line in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        word = line.strip()
+        if _RULE_MARKER.fullmatch(word):
+            if word not in GENERIC_RULES:
+                raise ValueError(
+                    "%s places %s, which is not a generic house rule; the markers are %s"
+                    % (path, word, ", ".join(GENERIC_RULES)))
+            lines.append(GENERIC_RULES[word])
+        else:
+            lines.append(line.rstrip())
+    text = "\n".join(lines).strip("\n")
+    if not text.strip():
+        if required:
+            raise missing
+        return generic
+    stray = _RULE_MARKER.search(text)
+    if stray:
+        raise ValueError(
+            "%s carries %s inside a line of its own text; a marker places a rule only "
+            "when it is the whole line, and left there it would go out to an agent as "
+            "text" % (path, stray.group(0)))
+    if _ITEM_FOLDER not in text:
+        text = text + "\n\n" + _SCRATCHPAD_RULE
+    return text
+
+
+# The house constraints, carried by every brief and built once at import. desksite names
+# the file, so a test points that name at its own copy before this module loads.
+HOUSE = house_text(desksite.HOUSE_FILE)
 
 
 class Conflict(Exception):
@@ -400,7 +477,8 @@ def _same_file(path):
     An absolute path that is not under the repo root is refused rather than passed,
     since a declaration this function cannot place is one it cannot compare, and
     quietly not matching is the failure rather than the safe answer. That covers a
-    worktree path too: a run working under C:\\Git\\.worktrees is outside this root, so
+    worktree path too: a run working in the .worktrees folder beside the repository is
+    outside this root, so
     it is told to declare its files repo relative rather than being compared against
     the wrong tree. A leading slash with no drive is read as repo relative, which is
     what a person writing /sql/a.sql in a declaration means.
@@ -627,7 +705,7 @@ def _desk_name(label, value):
         raise ValueError(
             "%s must be a session name, a letter or digit then letters, digits, '-', '_' "
             "or '.', up to 64, optionally followed by ' [' and six hex characters and "
-            "']', as in powerbi-20 (got %r)" % (label, value))
+            "']', as in project-20 (got %r)" % (label, value))
     return text
 
 
@@ -756,8 +834,23 @@ def canvas_line(item, date, title, mechanical=None, deploys=False, published=Fal
         "the concern repo", threads.concern_repo().as_posix()))
     start = "--run-now" if waits is None else "--after-success %s" % ",".join(waits)
     _bind(key)
+    if not SHIM:
+        return _no_canvas_line()
     return '%s sh "%s" open-claude --model %s --cwd "%s" --request-id %s --prompt "%s" %s' % (
         CANVAS_ENV, SHIM, model, cwd, request, prompt, start)
+
+
+def _no_canvas_line():
+    """What canvas_line and plain_line return on a machine with no canvas shim.
+
+    Run with sh, it prints CANVAS_UNAVAILABLE to stderr and exits 1, which is what the
+    shim's own guard does in a session with no canvas control. The desk already reads that
+    text as the one answer that sends it to the launch line, so a machine with no nodeterm
+    takes the same route as a plain terminal on a machine that has it, and no caller has
+    to test for the difference. Every check the real line makes has already run by the
+    time this is returned, and the thread is bound, as it is on that route today.
+    """
+    return 'echo "%s (%s)." >&2; exit 1' % (CANVAS_UNAVAILABLE, desksite.NO_CANVAS)
 
 
 # Characters refused anywhere in a plain session's prompt. The desk used to hand a plain
@@ -867,7 +960,7 @@ def plain_line(brief, *, model, request_id, desk, group=None, cwd=None,
     tool.
 
     brief is the absolute path of a .md file that exists. desk is the desk session's name,
-    with or without the bracketed ref ListAgents shows, as in powerbi-e3 [2520b7]. Exactly
+    with or without the bracketed ref ListAgents shows, as in project-e3 [2520b7]. Exactly
     one of group and cwd is given: group is a nodeterm node id, and cwd is an absolute
     directory that exists. request_id follows the nodeterm rule, and a retry passes the
     same one so nodeterm replays the first reply rather than opening a second session.
@@ -943,6 +1036,8 @@ def plain_line(brief, *, model, request_id, desk, group=None, cwd=None,
 
     prompt = _plain_safe("a plain prompt", _one_line(
         "a plain prompt", _PLAIN_ASK.format(brief=pointer, desk=desk)))
+    if not SHIM:
+        return _no_canvas_line()
     return '%s sh "%s" open-claude --model %s %s --request-id %s --prompt "%s" %s' % (
         CANVAS_ENV, SHIM, model, place, request_id, prompt, start)
 
@@ -958,6 +1053,64 @@ def _bind(key):
     threads.bind_key(key)
 
 
+def _listed(names):
+    """Names as prose: one, two joined by and, or a comma list ending in and."""
+    names = [str(name) for name in names]
+    if len(names) < 2:
+        return "".join(names)
+    return "%s and %s" % (", ".join(names[:-1]), names[-1])
+
+
+def _gate_sentences():
+    """What the gate does with a write, said from the same site config the gate reads.
+
+    The hosts are production.hosts, the ones relaxed by readers are
+    production.preprod_hosts, and production.always names the schemas on a host that stay
+    production whatever the closure says. Reading them here rather than writing the names
+    into the sentence is what keeps the brief and the gate from telling a worker two
+    different things after the site file changes. The first host that is not relaxed is
+    named and the rest are called every other production host, since a worker needs the
+    rule and one example of it rather than the list.
+
+    With no production host configured, which is a machine with no site file, the gate
+    has no host to class a write by, and the paragraph says that.
+    """
+    config = desksite.siteconfig
+    hosts = [str(host) for host in config.get("production.hosts", []) or []]
+    relaxed = [str(host) for host in config.get("production.preprod_hosts", []) or []]
+    always = config.get("production.always", {}) or {}
+    out = ["The gate classes a write by where it lands."]
+    if not hosts:
+        out.append("No production host is configured on this machine, so no write is "
+                   "production because of the host it lands on and a declaration has "
+                   "nothing to lift.")
+        return out
+    if relaxed:
+        out.append(
+            "Only %s %s relaxed by readers: the gate checks the catalog closure for "
+            "report facing readers, and an object nobody reads there is pre-production "
+            "and needs no word." % (_listed(relaxed), "is" if len(relaxed) == 1 else "are"))
+    else:
+        out.append("No host is relaxed by readers.")
+    held = ["the %s schema on %s" % (_listed(schemas), host)
+            for host, schemas in always.items() if schemas]
+    rest = [host for host in hosts if host not in relaxed]
+    if rest:
+        held.append("everything on %s" % rest[0])
+    if len(rest) > 1:
+        held.append("every other production host")
+    if held:
+        subject = _listed(held)
+        out.append("%s%s is production always, whatever the closure says."
+                   % (subject[:1].upper(), subject[1:]))
+    if relaxed:
+        out.append(
+            "A declaration below only lifts a closure that could not be measured, and "
+            "readers always win, so an object with a report facing reader stays "
+            "production.")
+    return out
+
+
 def _production_block():
     """The production paragraph and the live pre-production declarations, as prose."""
     lines = []
@@ -969,13 +1122,8 @@ def _production_block():
     if not lines:
         lines = ["no declarations"]
     return (
-        "The gate classes a write by where it lands. Only sdproddw is relaxed by "
-        "readers: the gate checks the catalog closure for report facing readers, and an "
-        "object nobody reads there is pre-production and needs no word. The cust schema "
-        "on sdproddw, everything on prddb09 and every other production host is "
-        "production always, whatever the closure says. A declaration below only lifts a "
-        "closure that could not be measured, and readers always win, so an object with a "
-        "report facing reader stays production. The desk has already bound the concern "
+        " ".join(_gate_sentences())
+        + " The desk has already bound the concern "
         "to this item, so your run record passes nothing for it. Declarations this "
         "concern has made:\n\n"
         + "\n".join(lines))

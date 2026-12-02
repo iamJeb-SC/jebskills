@@ -17,8 +17,47 @@ import siteconfig  # noqa: E402
 FIXTURE = json.loads((WORK / "tests" / "site_fixture.json").read_text(encoding="utf-8"))
 siteconfig.pin(site=FIXTURE["site"], home=FIXTURE["home"])
 
+import desksite  # noqa: E402
+
+# The company's house rules are read from under the site folder, and with the fixture's
+# home that folder is a real installed path on the machine the fixture was written on. So
+# the name is pointed at a copy kept beside the tests before dispatch loads and builds
+# HOUSE from it, and no test reads the installed file.
+HOUSE_COPY = TESTS / "house_company.md"
+desksite.HOUSE_FILE = HOUSE_COPY
+
 import preprod_store  # noqa: E402
 import run_record  # noqa: E402
+
+
+@pytest.fixture(scope="session")
+def child_site_pin(tmp_path_factory):
+    """The pin file a child process reads, and the home it names, written once a session.
+
+    The home is a folder made for the suite and never the fixture's own, so nothing a
+    child derives from it, the session registry or the site folder, is a real path. It is
+    not any test's tmp_path either, because several tests count what is in theirs.
+    """
+    folder = tmp_path_factory.mktemp("child-site")
+    home = folder / "home"
+    pin = folder / "pin.json"
+    pin.write_text(json.dumps({"home": str(home), "site": FIXTURE["site"]}),
+                   encoding="utf-8")
+    return pin, home
+
+
+@pytest.fixture(autouse=True)
+def pinned_child_processes(child_site_pin, monkeypatch):
+    """A desk module started as a child process reads the fixture's site, never the real one.
+
+    The pin above lives in this process only. A test that starts board.py or imports
+    threads in a second interpreter would otherwise load the site file under the real
+    home, so the child is pinned through the variable siteconfig honours while a test is
+    running. Returns the home the child is pinned to.
+    """
+    pin, home = child_site_pin
+    monkeypatch.setenv(siteconfig.PIN_ENV, str(pin))
+    return home
 
 
 @pytest.fixture(autouse=True)
