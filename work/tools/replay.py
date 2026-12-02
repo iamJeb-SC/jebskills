@@ -137,8 +137,12 @@ def _use_store(run_record, gate, folder):
     gate.MARKER_DIR = folder / "markers"
 
 
-def _build_sessions(run_record, gate, store):
-    """One store folder per session kind, and the run record text to put back after each call."""
+def _build_sessions(run_record, gate, store, run_repo=None, run_worktree=None):
+    """One store folder per session kind, and the run record text to put back after each call.
+
+    The run's record names an empty repository and worktree made in the store, unless the
+    caller names real ones, which is how a rule about a run's own worktree gets asked.
+    """
     folders = {name: store / name for name in CONTEXTS}
     for folder in folders.values():
         (folder / "runs").mkdir(parents=True)
@@ -147,10 +151,12 @@ def _build_sessions(run_record, gate, store):
     _use_store(run_record, gate, folders["desk"])
     run_record.record_desk_session(SESSIONS["desk"], DESK_CONCERN)
     _use_store(run_record, gate, folders["run"])
-    repo = store / "repo"
-    worktree = store / "worktree"
-    repo.mkdir()
-    worktree.mkdir()
+    repo = Path(run_repo) if run_repo else store / "repo"
+    worktree = Path(run_worktree) if run_worktree else store / "worktree"
+    if not run_repo:
+        repo.mkdir()
+    if not run_worktree:
+        worktree.mkdir()
     run_record.start(RUN_ITEM, "Replay", "fix", str(repo), session=SESSIONS["run"],
                      remote="https://replay.invalid/Replay/_git/Replay",
                      default_branch="master", protected_branches=["master"],
@@ -179,7 +185,8 @@ def child(args):
         policy = None
     store = Path(args.store)
     _rebind((action_class, run_record, gate, readers, policy), store, args.lookups)
-    folders, record, record_text = _build_sessions(run_record, gate, store)
+    folders, record, record_text = _build_sessions(run_record, gate, store, args.run_repo,
+                                                   args.run_worktree)
     shown = str(store)
 
     def tidy(message):
@@ -223,7 +230,8 @@ def child(args):
 
 # The parent.
 
-def _start_children(label, tree, pin_file, shards, scratch, lookups):
+def _start_children(label, tree, pin_file, shards, scratch, lookups, run_repo=None,
+                    run_worktree=None):
     procs = []
     for number, shard in enumerate(shards):
         store = scratch / ("%s-store-%d" % (label, number))
@@ -234,6 +242,10 @@ def _start_children(label, tree, pin_file, shards, scratch, lookups):
                 "--store", str(store), "--lookups", lookups]
         if pin_file:
             argv += ["--pin", str(pin_file)]
+        if run_repo:
+            argv += ["--run-repo", str(run_repo)]
+        if run_worktree:
+            argv += ["--run-worktree", str(run_worktree)]
         env = dict(os.environ)
         for name in ("PYTHONPATH", "WORK_STATE_REAL", "PYTEST_CURRENT_TEST",
                      "JEBSKILLS_SITE_PIN", "WORK_READERS_REPO"):
@@ -397,9 +409,17 @@ def main(argv=None):
     parser.add_argument("--new-corpus",
                         help="a second corpus for the new tree, the same calls line for line "
                              "with their paths rewritten; default the one corpus for both")
+    for side in ("old", "new"):
+        parser.add_argument("--%s-run-repo" % side,
+                            help="the repository the %s tree's run record names, default an "
+                                 "empty folder in the temporary store" % side)
+        parser.add_argument("--%s-run-worktree" % side,
+                            help="the worktree the %s tree's run record names, default an "
+                                 "empty folder in the temporary store" % side)
     parser.add_argument("--report", help="write every finding as JSON here; never in a checkout")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
-    for hidden in ("--tree", "--shard", "--results", "--store", "--pin"):
+    for hidden in ("--tree", "--shard", "--results", "--store", "--pin", "--run-repo",
+                   "--run-worktree"):
         parser.add_argument(hidden, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.child:
@@ -437,13 +457,18 @@ def main(argv=None):
                 shards[label].append(shard)
         pins = {"old": _pin_file(args.old_pin, home, scratch, "old"),
                 "new": _pin_file(args.new_pin, home, scratch, "new")}
+        runs = {"old": (args.old_run_repo, args.old_run_worktree),
+                "new": (args.new_run_repo, args.new_run_worktree)}
         running = {label: _start_children(label, trees[label], pins[label], shards[label],
-                                          scratch, args.lookups)
+                                          scratch, args.lookups, *runs[label])
                    for label in ("old", "new")}
         rows, notes = {}, []
         for label in ("old", "new"):
             rows[label], said = _collect(label, running[label], scratch)
             notes.extend((label, note) for note in said)
+        for label in ("old", "new"):
+            if runs[label][1]:
+                notes.append((label, "its run works in %s" % (runs[label][1],)))
         if new_calls is not None:
             moved = sum(1 for was, now in zip(calls, new_calls) if was != now)
             notes.append(("new", "given its own corpus, in which %d of the %d calls differ"
