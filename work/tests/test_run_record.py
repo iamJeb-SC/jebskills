@@ -14,8 +14,9 @@ from pathlib import Path
 import pytest
 
 import run_record
+import siteconfig
 
-VERDICT = {"result": "clean", "measurements": [{"name": "n", "before": 412, "after": 0}]}
+VERDICT ={"result": "clean", "measurements": [{"name": "n", "before": 412, "after": 0}]}
 
 
 @pytest.fixture(autouse=True)
@@ -2890,6 +2891,94 @@ def test_claude_ancestors_skip_this_process_and_match_the_installed_image(monkey
     # this process itself is never its own ancestor, even when it is a claude.exe
     assert run_record._claude_ancestors({5: (1, "claude.exe")}, 5) == []
     assert run_record.owning_pid({5: (1, "claude.exe")}, 5) is None
+
+
+# --- The program a session runs as: the variable, then the site key, then the standard place. ---
+
+@pytest.fixture
+def site_with(monkeypatch):
+    """Pin the suite's site with an install section changed, and put the pin back after."""
+    monkeypatch.delenv("CLAUDE_IMAGE_PATH", raising=False)
+    site, home = siteconfig.load(), siteconfig.home()
+    earlier = siteconfig.pin(site=site, home=home)
+
+    def pin(**install):
+        changed = json.loads(json.dumps(site))
+        changed["install"].update(install)
+        siteconfig.pin(site=changed, home=home)
+        return home
+
+    yield pin
+    siteconfig.pin(**earlier)
+
+
+def test_with_no_key_the_session_program_is_the_one_in_the_standard_place(site_with):
+    home = siteconfig.home()
+    assert siteconfig.get("install.claude_image") is None
+    assert run_record._claude_image() == home / ".local" / "bin" / "claude.exe"
+    # A key left null, or empty, is a key that was not set.
+    for unset in (None, ""):
+        site_with(claude_image=unset)
+        assert run_record._claude_image() == home / ".local" / "bin" / "claude.exe"
+
+
+def test_the_site_key_wins_over_the_standard_place_and_loses_to_the_variable(
+        site_with, monkeypatch, tmp_path):
+    elsewhere = tmp_path / "tools" / "claude.exe"
+    home = site_with(claude_image=str(elsewhere))
+    assert run_record._claude_image() == elsewhere
+    assert run_record._claude_image() != home / ".local" / "bin" / "claude.exe"
+    monkeypatch.setenv("CLAUDE_IMAGE_PATH", str(tmp_path / "from-the-variable" / "claude.exe"))
+    assert run_record._claude_image() == tmp_path / "from-the-variable" / "claude.exe"
+    monkeypatch.setenv("CLAUDE_IMAGE_PATH", "")
+    assert run_record._claude_image() == elsewhere
+
+
+@pytest.mark.parametrize("wrong", [5, ["D:/tools/claude.exe"], {"path": "x"}, True])
+def test_a_site_key_of_the_wrong_type_refuses_and_is_never_the_standard_place(site_with, wrong):
+    site_with(claude_image=wrong)
+    with pytest.raises(siteconfig.SiteConfigError) as caught:
+        run_record._claude_image()
+    assert "install.claude_image must be a string or null" in str(caught.value)
+
+
+def test_a_session_whose_program_is_somewhere_unusual_is_known_once_the_key_names_it(
+        site_with, monkeypatch, tmp_path):
+    """The reason for the key. With the program anywhere but the standard place no ancestor
+    is a session, so the caller has no session process, reads as a run, and the desk cannot
+    dispatch. Naming the program puts that right."""
+    elsewhere = tmp_path / "tools" / "claude.exe"
+    monkeypatch.setattr(run_record, "_image_path", lambda pid: str(elsewhere))
+    monkeypatch.setattr(run_record, "_process_table",
+                        lambda: {10: (1, "claude.exe"), 20: (10, "python.exe")})
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "desk-7")
+    real = run_record._real_caller_owns_a_run
+    table = {10: (1, "claude.exe"), 20: (10, "python.exe")}
+
+    assert run_record._claude_ancestors(table, 20) == []
+    assert run_record.owning_pid(table, 20) is None
+    monkeypatch.setattr(run_record.os, "getpid", lambda: 20)
+    assert real() is True
+
+    site_with(claude_image=str(elsewhere))
+    assert run_record._claude_ancestors(table, 20) == [10]
+    assert run_record.owning_pid(table, 20) == 10
+    assert real() is False
+    # Another program of the same name is still not a session.
+    site_with(claude_image=str(tmp_path / "other" / "claude.exe"))
+    assert run_record._claude_ancestors(table, 20) == []
+
+
+def test_the_refusal_to_bind_says_how_an_unusual_install_is_named(repo, monkeypatch):
+    monkeypatch.setattr(run_record, "caller_owns_a_run", lambda: True)
+    monkeypatch.setenv("WORK_STATE_REAL", "1")
+    with pytest.raises(PermissionError) as refused:
+        run_record.bind_concern(94268, "c1")
+    assert str(refused.value) == (
+        "a run cannot bind a concern; the desk that dispatches it does. A session whose "
+        "Claude program is installed somewhere unusual is not recognised as one, and reads "
+        "as a run here, until install.claude_image in the site file names that program.")
+    assert run_record.bound_concern(94268) is None
 
 
 def test_a_run_that_spawned_a_session_process_is_fenced_through_any_ancestor(repo, monkeypatch):

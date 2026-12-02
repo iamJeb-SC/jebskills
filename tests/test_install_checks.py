@@ -195,10 +195,21 @@ def test_a_site_folder_that_is_missing_or_holds_no_site_file_is_refused(home, tm
     assert list(home.iterdir()) == []
 
 
-def test_a_null_hook_key_is_the_same_as_leaving_it_out(home, tmp_path, capsys):
+def test_a_hook_key_left_out_or_false_is_not_asked_for_and_a_null_one_is_refused(
+        home, tmp_path, capsys):
+    """A null hook key used to be the same as leaving it out. Site config now types the
+    keys of these two sections, a null is not true or false, and the site is refused
+    before anything is written. Leaving the key out, or false, is how a hook is not asked
+    for."""
     site = company_site()
     site["tone"]["hook"] = None
     site["commit_text"]["hook"] = False
+    assert "tone.hook must be true or false, found null" in refused(
+        home, "--site", site_folder(tmp_path, site, name="null-hook"))
+    assert list(home.iterdir()) == []
+    capsys.readouterr()
+
+    del site["tone"]["hook"]
     assert run(home, "--site", site_folder(tmp_path, site)) == 0
     out = capsys.readouterr().out
     assert out.count("not asked ") == 2

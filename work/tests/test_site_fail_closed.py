@@ -60,6 +60,77 @@ def test_the_production_gate_denies_every_call_on_a_damaged_site(damaged, payloa
     assert done.stdout == ""
 
 
+# Each of these is valid JSON that used to load without complaint and leave the gate with
+# no production hosts, so the delete below was allowed. The text is the site file as it
+# sits on disk, and the second part is what the denial has to say about it.
+TYPOS = {
+    "the key spelled host": ('{"production": {"host": ["prodhost"]}}',
+                             "production has no key 'host'"),
+    "the section spelled Production": ('{"Production": {"hosts": ["prodhost"]}}',
+                                       "the section 'Production' must be spelled 'production'"),
+    "hosts holding an empty string": ('{"production": {"hosts": [""]}}',
+                                      "production.hosts must be a list of strings, found a "
+                                      "list holding an empty string"),
+    "hosts holding spaces": ('{"production": {"hosts": [" "]}}',
+                             "production.hosts must be a list of strings, found a list "
+                             "holding a string of spaces only"),
+    "the production section twice": (
+        '{"production": {"hosts": ["prodhost"]}, "tracker": {"kind": "ado"}, '
+        '"production": {}}', "names the key 'production' twice in one object"),
+}
+
+
+@pytest.mark.parametrize("text,said", list(TYPOS.values()), ids=list(TYPOS))
+def test_the_production_gate_denies_on_each_typo_that_used_to_empty_the_host_list(
+        tmp_path, text, said):
+    home = tmp_path / "home"
+    home.mkdir()
+    path = pinned.write_site_file(home, text)
+    pin = pinned.write_pin(tmp_path, None, home)
+    for payload in (SQL, BASH):
+        done = pinned.run_hook("gate_production.py", pin, home, payload)
+        assert done.returncode == 2, (done.returncode, done.stderr)
+        assert done.stderr.startswith("Denied: the site config is damaged: "), done.stderr
+        assert said in done.stderr, done.stderr
+        said_the_same_thing(done.stderr, str(path))
+        assert "Traceback" not in done.stderr and done.stdout == ""
+
+
+def test_the_same_site_spelled_right_protects_the_host_and_lets_a_read_through(tmp_path):
+    """The control for the test above: the denial there is the typo's doing."""
+    home = tmp_path / "home"
+    home.mkdir()
+    pinned.write_site_file(home, '{"production": {"hosts": ["prodhost"]}}')
+    pin = pinned.write_pin(tmp_path, None, home)
+    done = pinned.run_hook("gate_production.py", pin, home, BASH)
+    assert done.returncode == 0, done.stderr
+    seen = pinned.result_of(pinned.run_code(
+        "import json, action_class\n"
+        "print('RESULT ' + json.dumps([list(action_class.PROD_HOSTS), action_class.classify("
+        "'Bash', {'command': 'sqlcmd -S prodhost -Q \"DELETE FROM dbo.T\"'})]))\n", pin, home))
+    assert seen == [["prodhost"], "prod-write"]
+
+
+def test_the_production_gate_denies_when_the_site_file_is_gone_and_the_site_folder_is_not(
+        tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    site_dir = pinned.site_file_under(home).parent / "site"
+    (site_dir / "reference").mkdir(parents=True)
+    (site_dir / "house.md").write_text("the house rules\n", encoding="utf-8")
+    pin = pinned.write_pin(tmp_path, None, home)
+    done = pinned.run_hook("gate_production.py", pin, home, SQL)
+    assert done.returncode == 2, done.stderr
+    assert done.stderr.startswith("Denied: the site config is damaged: "), done.stderr
+    assert "is missing, while the site folder %s is there and holds files" % (site_dir,) \
+        in done.stderr
+    # With no site folder either, the same home is a machine with no site, and nothing
+    # there is production.
+    (site_dir / "house.md").unlink()
+    done = pinned.run_hook("gate_production.py", pin, home, SQL)
+    assert done.returncode == 0, done.stderr
+
+
 @pytest.mark.parametrize("databases", [["main"], "main", {"prodhost": 5}, None],
                          ids=["a list", "a string", "a number inside", "null"])
 def test_a_key_the_classifier_adds_is_checked_too_and_denies_when_it_is_wrong(

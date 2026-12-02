@@ -487,9 +487,14 @@ def _process_table():
 
 # The installed Claude binary. A process named claude.exe that runs from anywhere else is not
 # a session, and one a run spawns from the installed path is still fenced, because every
-# ancestor session process is looked at. CLAUDE_IMAGE_PATH overrides it for tests.
+# ancestor session process is looked at. CLAUDE_IMAGE_PATH overrides it for tests. After it
+# comes install.claude_image from the site file, which the installer records on a machine
+# where the program is not in the standard place, and then the standard place itself.
+# siteconfig checks the key's type, so a wrong one raises SiteConfigError here as it does
+# everywhere the site is read.
 def _claude_image():
     return Path(os.environ.get("CLAUDE_IMAGE_PATH")
+                or siteconfig.get("install.claude_image")
                 or siteconfig.home() / ".local" / "bin" / "claude.exe")
 
 
@@ -2115,7 +2120,11 @@ def bind_concern(item, concern):
         raise PermissionError("a binding records the session that wrote it, and this process "
                               "has no CLAUDE_CODE_SESSION_ID to record")
     if caller_owns_a_run():
-        raise PermissionError("a run cannot bind a concern; the desk that dispatches it does")
+        raise PermissionError(
+            "a run cannot bind a concern; the desk that dispatches it does. A session whose "
+            "Claude program is installed somewhere unusual is not recognised as one, and "
+            "reads as a run here, until install.claude_image in the site file names that "
+            "program.")
     return bind_by(item, concern, by)
 
 

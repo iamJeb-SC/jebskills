@@ -108,15 +108,24 @@ def hook_child(child, path, content, **kwargs):
 # The key itself.
 
 
-def test_an_unknown_section_loads_untouched_from_a_pin_and_from_a_site_file(pin, tmp_path):
+def test_the_tone_section_loads_from_a_pin_and_from_a_site_file_and_is_checked(pin, tmp_path):
+    """tone used to be a section site config did not know, loaded untouched whatever it
+    held. It is a known section now, so its keys are closed and typed, and a section of a
+    site's own is what still loads untouched."""
     assert siteconfig.load()["tone"] == {"strict_repos": ["Cornerstone"]}
     assert siteconfig.get("tone.strict_repos", []) == ["Cornerstone"]
     target = tmp_path / "home" / ".claude" / "hooks" / "work"
     target.mkdir(parents=True)
-    (target / "site.json").write_text(json.dumps({"tone": {"strict_repos": ["Alpha", 3]}, "tracker": {"kind": "ado"}}), encoding="utf-8")
+    (target / "site.json").write_text(json.dumps({"tone": {"strict_repos": ["Alpha", "Beta"]}, "tracker": {"kind": "ado"}, "house": {"rules": ["a", 3]}}), encoding="utf-8")
     pin(site=None, home=tmp_path / "home")
-    assert siteconfig.get("tone.strict_repos", []) == ["Alpha", 3]
+    assert siteconfig.get("tone.strict_repos", []) == ["Alpha", "Beta"]
     assert siteconfig.get("tracker.kind") == "ado"
+    assert siteconfig.get("house.rules") == ["a", 3]
+    for wrong in ({"strict_repos": ["Alpha", 3]}, {"strict_repo": ["Alpha"]}):
+        (target / "site.json").write_text(json.dumps({"tone": wrong}), encoding="utf-8")
+        siteconfig.reload()
+        with pytest.raises(siteconfig.SiteConfigError):
+            siteconfig.get("tone.strict_repos", [])
 
 
 def test_the_hobby_default_is_no_strict_repo(pin, capsys):
@@ -230,7 +239,7 @@ def test_a_folder_on_disk_needs_a_git_entry(tmp_path):
 
 
 def test_other_names_get_the_same_anchoring(pin, company_site):
-    company_site["tone"]["strict_repos"] = ["Alpha", "Beta.Two", " ", ""]
+    company_site["tone"]["strict_repos"] = ["Alpha", "Beta.Two"]
     pin(site=company_site)
     assert ai_tone.strict_repos() == ("Alpha", "Beta.Two")
     for path in ("C:/x/Alpha/apps/a.ts", "C:/x/alpha-123/docs/a.md", "C:/x/ALPHA-ab-9/packages/a.ts", "C:/x/beta.two/apps/a.ts"):
@@ -292,18 +301,24 @@ def test_a_damaged_site_file_through_the_hook_as_a_child_process(child, damaged_
     assert len(err.strip().splitlines()) == 1 and err.startswith(UNREADABLE), err
 
 
-@pytest.mark.parametrize("value", ["Cornerstone", 7, {"name": "Cornerstone"}, ["Cornerstone", 3]])
-def test_a_wrongly_typed_list_gives_no_strict_repo_and_says_so_once(pin, company_site, capsys, value):
+@pytest.mark.parametrize("value,found", [
+    ("Cornerstone", "a string"), (7, "a number"), ({"name": "Cornerstone"}, "an object"),
+    (["Cornerstone", 3], "a list holding a number"), (None, "null"),
+    (["Cornerstone", " ", ""], "a list holding a string of spaces only")])
+def test_a_wrongly_typed_list_gives_no_strict_repo_and_says_so_once(pin, company_site, capsys, value, found):
+    """The refusal is site config's own since it began checking this section, so the line
+    carries its wording. A null and a list with a blank name in it used to be quiet, the
+    one read as a list left out and the other with its blanks dropped; both are refused now."""
     company_site["tone"]["strict_repos"] = value
     pin(site=company_site)
     assert ai_tone.strict_repos() == ()
     assert not ai_tone.is_strict_repo(CS + "apps/x.ts")
     assert labels(ai_tone.scan_path(JSDOC, CS + "apps/x.ts", "code")) == [(WARN, GENERIC_JSDOC_LABEL)]
     err = capsys.readouterr().err
-    assert err == UNREADABLE + "tone.strict_repos must be a list of folder names\n", err
+    assert err == UNREADABLE + "the pinned site: tone.strict_repos must be a list of strings, found %s\n" % found, err
 
 
-@pytest.mark.parametrize("tone", [None, {}, {"strict_repos": None}, {"strict_repos": []}])
+@pytest.mark.parametrize("tone", [None, {}, {"strict_repos": []}, {"hook": True}])
 def test_a_site_that_names_no_strict_repo_is_quietly_not_strict(pin, company_site, capsys, tone):
     if tone is None:
         del company_site["tone"]

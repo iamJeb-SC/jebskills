@@ -10,6 +10,7 @@ the pin on purpose.
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -17,6 +18,8 @@ from pathlib import Path
 import pytest
 
 import siteconfig
+
+from . import real_paths_guard
 
 WORK = Path(siteconfig.__file__).resolve().parent
 FIXTURE = Path(__file__).resolve().parent / "site_fixture.json"
@@ -102,8 +105,52 @@ def test_the_defaults_are_the_ones_the_contract_gives():
 def test_every_default_key_has_a_type_and_the_defaults_pass_their_own_check():
     typed = {section: set(keys) for section, keys in siteconfig._SHAPES.items()}
     named = {section: set(keys) for section, keys in siteconfig.DEFAULTS.items()}
-    assert typed == named
+    for section, keys in named.items():
+        assert keys <= typed[section], section
     siteconfig._check(siteconfig.DEFAULTS, "the defaults")
+    # The known keys that have no default. Each is absent until a site sets it, and each
+    # is one the code reads, so a new one has to be added here on purpose.
+    without_a_default = {section: typed[section] - named.get(section, set())
+                         for section in typed}
+    assert without_a_default == {
+        "tracker": set(), "catalog": set(), "canvas": set(),
+        "production": {"preprod_databases"},
+        "desk": {"house_required"},
+        "install": {"tooling_is_checkout", "claude_image"},
+        "tone": {"strict_repos", "hook"},
+        "commit_text": {"hook", "strict_clones", "strict_repo_ids"},
+    }
+    for path in ("production.preprod_databases", "desk.house_required",
+                 "install.tooling_is_checkout", "install.claude_image", "tone.strict_repos",
+                 "tone.hook", "commit_text.hook", "commit_text.strict_clones"):
+        assert siteconfig.get(path) is None, path
+        assert siteconfig.get(path, "the caller's default") == "the caller's default", path
+
+
+# Every key the code reads with get(), found by reading the code. A key read somewhere and
+# missing from _SHAPES would be refused in a site file as a key the section does not take.
+READ_KEY = re.compile(
+    r"""(?:siteconfig|_siteconfig)\.get\(\s*["']([a-z_]+)\.([a-z_]+)["']"""
+    r"""|\bget\(\s*["']([a-z_]+)\.([a-z_]+)["']""")
+
+
+def test_every_key_the_code_reads_is_a_key_its_section_takes():
+    repo = WORK.parent
+    files = [path for folder in ("work", "desk", "scripts") for path in (repo / folder).rglob("*.py")
+             if "tests" not in path.parts] + [repo / "install.py"]
+    read = set()
+    for path in files:
+        for found in READ_KEY.finditer(path.read_text(encoding="utf-8")):
+            section, key = (found.group(1), found.group(2)) if found.group(1) else (
+                found.group(3), found.group(4))
+            if section in siteconfig._SHAPES:
+                read.add((section, key))
+    assert len(read) >= 20, sorted(read)
+    for section, key in sorted(read):
+        assert key in siteconfig._SHAPES[section], "%s.%s" % (section, key)
+    # The two hooks a site asks for are read through a table in the installer.
+    for section, key in (("tone", "hook"), ("commit_text", "hook")):
+        assert key in siteconfig._SHAPES[section]
 
 
 def test_every_path_hangs_off_the_pinned_home(home):
@@ -187,18 +234,237 @@ def test_a_site_file_with_a_byte_order_mark_reads_the_same(home):
     assert siteconfig.get("tracker.kind") == "ado"
 
 
-def test_unknown_keys_are_kept_and_never_type_checked(home):
-    write_site(home, {"house": {"rules": ["a", 1, None]}, "note": 3,
-                      "tracker": {"area": 7}, "production": {"extra": {"deep": [True]}}})
+def test_a_section_of_the_sites_own_is_kept_and_never_checked(home):
+    write_site(home, {"house": {"rules": ["a", 1, None], "": 4}, "note": 3,
+                      "Widgets": {"hosts": ["", 7]}})
     site = siteconfig.load()
-    assert site["house"] == {"rules": ["a", 1, None]}
+    assert site["house"] == {"rules": ["a", 1, None], "": 4}
     assert site["note"] == 3
-    assert site["tracker"]["area"] == 7
+    assert site["Widgets"] == {"hosts": ["", 7]}
     assert site["tracker"]["kind"] == "none"
-    assert site["production"]["extra"] == {"deep": [True]}
     assert site["production"]["hosts"] == []
     assert siteconfig.get("house.rules") == ["a", 1, None]
-    assert siteconfig.get("tracker.area", "fallback") == 7
+    assert siteconfig.get("house.area", "fallback") == "fallback"
+
+
+# The site file must not lose protection to a typo. Each of these was measured loading
+# without complaint and leaving the gate with no production hosts.
+
+MEASURED_TYPOS = {
+    "the key spelled host": ('{"production": {"host": ["prodhost"]}}', "'host'"),
+    "the section spelled Production": ('{"Production": {"hosts": ["prodhost"]}}',
+                                       "'Production'"),
+    "hosts holding an empty string": ('{"production": {"hosts": [""]}}', "production.hosts"),
+    "hosts holding spaces": ('{"production": {"hosts": [" "]}}', "production.hosts"),
+    "the production section twice": (
+        '{"production": {"hosts": ["prodhost"]}, "tracker": {"kind": "ado"}, '
+        '"production": {}}', "'production' twice"),
+}
+
+
+@pytest.mark.parametrize("text,named", list(MEASURED_TYPOS.values()), ids=list(MEASURED_TYPOS))
+def test_each_measured_typo_raises_and_is_never_a_site_with_no_hosts(home, text, named):
+    assert json.loads(text) is not None    # every one of them is valid JSON
+    path = write_site(home, text)
+    with pytest.raises(siteconfig.SiteConfigError) as caught:
+        siteconfig.load()
+    assert named in str(caught.value) and str(path) in str(caught.value)
+    with pytest.raises(siteconfig.SiteConfigError):
+        siteconfig.get("production.hosts", [])
+
+
+UNKNOWN_KEYS = [("production", "host"), ("production", "Hosts"), ("production", "extra"),
+                ("tracker", "area"), ("tracker", "organisation"), ("catalog", "repository"),
+                ("desk", "house"), ("canvas", "path"), ("install", "checkout"),
+                ("tone", "strict"), ("commit_text", "clones")]
+
+
+@pytest.mark.parametrize("section,key", UNKNOWN_KEYS, ids=["%s.%s" % pair for pair in UNKNOWN_KEYS])
+def test_a_key_a_known_section_does_not_take_raises_naming_it_and_the_keys_it_takes(
+        home, section, key):
+    whole = json.loads(json.dumps(FULL_SITE))
+    whole.setdefault(section, {})[key] = ["anything"]
+    path = write_site(home, whole)
+    with pytest.raises(siteconfig.SiteConfigError) as caught:
+        siteconfig.load()
+    message = str(caught.value)
+    assert "%s has no key %r" % (section, key) in message and str(path) in message
+    assert "the keys %s takes are %s" % (section, ", ".join(siteconfig._SHAPES[section])) in message
+    siteconfig.pin(site={section: {key: 1}}, home=home)
+    with pytest.raises(siteconfig.SiteConfigError) as caught:
+        siteconfig.get("tracker.kind")
+    assert "the pinned site: %s has no key %r" % (section, key) in str(caught.value)
+
+
+def test_the_unknown_key_message_reads_as_a_whole(home):
+    path = write_site(home, {"production": {"host": ["prodhost"]}})
+    with pytest.raises(siteconfig.SiteConfigError) as caught:
+        siteconfig.load()
+    assert str(caught.value) == (
+        "the site file %s: production has no key 'host', so it would be read as nothing; "
+        "the keys production takes are hosts, always, preprod_hosts, refused_schemas, "
+        "preprod_databases" % (path,))
+
+
+@pytest.mark.parametrize("written,meant", [
+    ("Production", "production"), ("PRODUCTION", "production"), ("Tracker", "tracker"),
+    (" production", "production"), ("Commit_Text", "commit_text"), ("Tone", "tone"),
+    ("INSTALL", "install")])
+def test_a_known_section_in_another_case_raises_and_says_how_it_is_spelled(home, written, meant):
+    path = write_site(home, {written: {}, "tracker": {"kind": "ado"}})
+    with pytest.raises(siteconfig.SiteConfigError) as caught:
+        siteconfig.load()
+    assert str(caught.value) == (
+        "the site file %s: the section %r must be spelled %r, exactly and in lower case; "
+        "as it is written nothing in it would be read" % (path, written, meant))
+
+
+BLANKS = [
+    ({"production": {"hosts": ["prodhost", ""]}}, "production.hosts", "a list holding an empty string"),
+    ({"production": {"hosts": ["  "]}}, "production.hosts", "a list holding a string of spaces only"),
+    ({"production": {"preprod_hosts": ["\t"]}}, "production.preprod_hosts", "a list holding a string of spaces only"),
+    ({"production": {"refused_schemas": [""]}}, "production.refused_schemas", "a list holding an empty string"),
+    ({"production": {"always": {"": ["locked"]}}}, "production.always", "an object with a blank key"),
+    ({"production": {"always": {"warehouse": [" "]}}}, "production.always", "an object whose 'warehouse' is a list holding a string of spaces only"),
+    ({"production": {"preprod_databases": {" ": "main"}}}, "production.preprod_databases", "an object with a blank key"),
+    ({"tracker": {"project_team": {"": "Team"}}}, "tracker.project_team", "an object with a blank key"),
+    ({"tracker": {"no_unattended_move": [""]}}, "tracker.no_unattended_move", "a list holding an empty string"),
+    ({"catalog": {"targets": ["prodhost", " "]}}, "catalog.targets", "a list holding a string of spaces only"),
+    ({"tone": {"strict_repos": [""]}}, "tone.strict_repos", "a list holding an empty string"),
+    ({"commit_text": {"strict_clones": [" "]}}, "commit_text.strict_clones", "a list holding a string of spaces only"),
+    ({"commit_text": {"strict_repo_ids": [""]}}, "commit_text.strict_repo_ids", "a list holding an empty string"),
+]
+
+
+@pytest.mark.parametrize("site,key,found", BLANKS, ids=["%s-%d" % (row[1], n) for n, row in enumerate(BLANKS)])
+def test_a_blank_entry_in_a_list_or_a_blank_key_in_an_object_raises(home, site, key, found):
+    siteconfig.pin(site=site, home=home)
+    with pytest.raises(siteconfig.SiteConfigError) as caught:
+        siteconfig.load()
+    assert "%s must be" % key in str(caught.value)
+    assert str(caught.value).endswith("found " + found)
+
+
+# The keys with no default are typed as well. Each row is a site and the key it gets wrong.
+WRONG_NEW_TYPES = [
+    ({"production": {"preprod_databases": ["warehouse"]}}, "production.preprod_databases"),
+    ({"production": {"preprod_databases": {"warehouse": 5}}}, "production.preprod_databases"),
+    ({"desk": {"house_required": "yes"}}, "desk.house_required"),
+    ({"desk": {"house_required": None}}, "desk.house_required"),
+    ({"desk": {"house_required": 1}}, "desk.house_required"),
+    ({"install": {"tooling_is_checkout": "true"}}, "install.tooling_is_checkout"),
+    ({"install": {"claude_image": 5}}, "install.claude_image"),
+    ({"install": {"claude_image": ["D:/tools/claude.exe"]}}, "install.claude_image"),
+    ({"tone": {"strict_repos": "Alpha"}}, "tone.strict_repos"),
+    ({"tone": {"strict_repos": None}}, "tone.strict_repos"),
+    ({"tone": {"strict_repos": ["Alpha", 3]}}, "tone.strict_repos"),
+    ({"tone": {"hook": "true"}}, "tone.hook"),
+    ({"tone": None}, "tone"),
+    ({"commit_text": {"hook": 0}}, "commit_text.hook"),
+    ({"commit_text": {"strict_clones": "D:/clone"}}, "commit_text.strict_clones"),
+    ({"commit_text": {"strict_repo_ids": {"id": "x"}}}, "commit_text.strict_repo_ids"),
+    ({"commit_text": []}, "commit_text"),
+]
+
+
+@pytest.mark.parametrize("site,key", WRONG_NEW_TYPES,
+                         ids=["%s-%d" % (key, n) for n, (_, key) in enumerate(WRONG_NEW_TYPES)])
+def test_a_key_with_no_default_is_typed_like_the_rest(home, site, key):
+    path = write_site(home, site)
+    with pytest.raises(siteconfig.SiteConfigError) as caught:
+        siteconfig.load()
+    assert key + " must be" in str(caught.value) and str(path) in str(caught.value)
+
+
+def test_the_keys_with_no_default_load_when_they_are_right(home):
+    site = {"production": {"hosts": ["prodhost"], "preprod_hosts": ["prodhost"],
+                           "preprod_databases": {"prodhost": "main"}},
+            "desk": {"house_required": True},
+            "install": {"tooling_is_checkout": False, "claude_image": "D:/tools/claude.exe"},
+            "tone": {"strict_repos": ["Alpha"], "hook": True},
+            "commit_text": {"hook": False, "strict_clones": ["D:/clone"],
+                            "strict_repo_ids": ["abc"]}}
+    write_site(home, site)
+    loaded = siteconfig.load()
+    for section, keys in site.items():
+        for key, value in keys.items():
+            assert loaded[section][key] == value, (section, key)
+    assert siteconfig.get("install.claude_image") == "D:/tools/claude.exe"
+    assert siteconfig.get("install.claude_image") != siteconfig.get("install.python")
+    # A null where text or null is taken is a setting left unset.
+    write_site(home, {"install": {"claude_image": None}})
+    assert siteconfig.get("install.claude_image") is None
+
+
+REPEATS = {
+    "at the top": '{"tracker": {"kind": "ado"}, "tracker": {"kind": "none"}}',
+    "inside a section": '{"production": {"hosts": ["prodhost"], "hosts": []}}',
+    "deep in an object": '{"production": {"always": {"warehouse": ["a"], "warehouse": []}}}',
+    "in a section of the site's own": '{"house": {"rule": 1, "rule": 2}}',
+}
+
+
+@pytest.mark.parametrize("text", list(REPEATS.values()), ids=list(REPEATS))
+def test_a_key_written_twice_raises_at_any_depth(home, text):
+    path = write_site(home, text)
+    with pytest.raises(siteconfig.SiteConfigError) as caught:
+        siteconfig.load()
+    assert "twice in one object" in str(caught.value) and str(path) in str(caught.value)
+    assert "is not valid JSON" not in str(caught.value)
+
+
+def test_the_repeated_key_message_reads_as_a_whole(home):
+    path = write_site(home, '{"production": {"hosts": ["a"]}, "production": {}}')
+    with pytest.raises(siteconfig.SiteConfigError) as caught:
+        siteconfig.load()
+    assert str(caught.value) == (
+        "the site file %s names the key 'production' twice in one object, and only the "
+        "last of the two would be read, so which was meant cannot be told" % (path,))
+
+
+def test_the_same_key_in_two_different_objects_is_not_a_repeat(home):
+    write_site(home, {"tone": {"hook": True}, "commit_text": {"hook": False},
+                      "house": {"hook": 1}})
+    assert siteconfig.get("tone.hook") is True and siteconfig.get("commit_text.hook") is False
+
+
+# A site machine that lost its site file is not a machine with no site.
+
+def test_a_missing_site_file_beside_a_site_folder_that_holds_files_raises(home):
+    folder = siteconfig.site_dir()
+    (folder / "reference").mkdir(parents=True)
+    siteconfig.reload()
+    # An empty site folder, or one holding only empty folders, is not a site.
+    assert siteconfig.load() == CONTRACT_DEFAULTS
+    (folder / "reference" / "deploys.md").write_text("how a deploy goes\n", encoding="utf-8")
+    siteconfig.reload()
+    with pytest.raises(siteconfig.SiteConfigError) as caught:
+        siteconfig.load()
+    assert str(caught.value) == (
+        "the site file %s is missing, while the site folder %s is there and holds files. "
+        "That is a machine whose site file was lost and not a machine with no site, so it "
+        "is not read as one with no production hosts" % (site_path(home), folder))
+    with pytest.raises(siteconfig.SiteConfigError):
+        siteconfig.get("production.hosts", [])
+    # The file put back, the machine reads as the site it is.
+    write_site(home, {"production": {"hosts": ["prodhost"]}})
+    assert siteconfig.get("production.hosts") == ["prodhost"]
+
+
+def test_a_file_at_the_top_of_the_site_folder_counts_too(home):
+    siteconfig.site_dir().mkdir(parents=True)
+    (siteconfig.site_dir() / "house.md").write_text("the house rules\n", encoding="utf-8")
+    siteconfig.reload()
+    with pytest.raises(siteconfig.SiteConfigError) as caught:
+        siteconfig.load()
+    assert "is missing, while the site folder" in str(caught.value)
+
+
+def test_a_pinned_site_is_not_asked_about_the_site_folder(home):
+    siteconfig.site_dir().mkdir(parents=True)
+    (siteconfig.site_dir() / "house.md").write_text("the house rules\n", encoding="utf-8")
+    siteconfig.pin(site={}, home=home)
+    assert siteconfig.load() == CONTRACT_DEFAULTS
 
 
 # A site file that is there and damaged.
@@ -712,3 +978,36 @@ def test_the_fixture_file_works_as_the_environment_pin(tmp_path):
     assert seen["home"] == fixture["home"]
     assert seen["kind"] == fixture["site"]["tracker"]["kind"]
     assert seen["hosts"] == fixture["site"]["production"]["hosts"]
+
+
+# The company's own site folder, when somebody names it.
+
+SITE_FOLDER_ENV = "WORK_TEST_SITE_FOLDER"
+
+
+def test_the_company_site_file_passes_the_check_when_its_folder_is_named(tmp_path):
+    """Skips unless WORK_TEST_SITE_FOLDER names the company's site folder.
+
+    The check on a site file is strict, and the one file it must never refuse by mistake
+    is the real one, which is kept outside this repository. With the variable set, that
+    folder's site.json is copied to a home under tmp_path and loaded by a child with no pin
+    at all, the way an installed hook loads it. The copy is the one read of a real file,
+    and it is the one file the real paths guard lets through for it.
+    """
+    named = os.environ.get(SITE_FOLDER_ENV)
+    if not named:
+        pytest.skip("set %s to the company site folder to check its site.json" % SITE_FOLDER_ENV)
+    source = Path(named) / "site.json"
+    with real_paths_guard.allowing(source):
+        text = source.read_text(encoding="utf-8-sig")
+    own_home = tmp_path / "child-home"
+    write_site(own_home, text)
+    done = run_child(own_home)
+    assert done.returncode == 0, done.stderr
+    seen = json.loads(done.stdout)
+    assert seen["site_file"] == str(site_path(own_home))
+    assert seen["kind"] != "none" and seen["hosts"], seen
+    # And every key it sets inside a known section is one that section takes.
+    site = json.loads(text)
+    for section, keys in siteconfig._SHAPES.items():
+        assert set(site.get(section, {})) <= set(keys), section

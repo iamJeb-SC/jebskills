@@ -282,6 +282,20 @@ def test_a_child_whose_directory_or_command_line_names_a_folder_is_not_started()
         assert [event for event, _, _ in caught] == ["subprocess.Popen"]
 
 
+def test_a_program_named_bare_is_not_a_file_in_the_working_directory(tmp_path):
+    """git with no folder is found on PATH. Read against the working directory it would be
+    a file under a folder whenever the suite was started from inside one."""
+    hook = guard._make_hook(guard._STATE, guard.EVENTS, guard._ENDS)
+    before = guard.mark()
+    assert hook("subprocess.Popen", ("git", "git status", None, None)) is None
+    assert hook("subprocess.Popen", ("py.exe", ["py", "-c", "pass"], str(tmp_path), None)) is None
+    assert guard.since(before) == []
+    with guard.expecting() as caught:
+        with pytest.raises(FileNotFoundError):
+            hook("subprocess.Popen", (r"C:\Git\PowerBI\tools\run.exe", "run", None, None))
+    assert len(caught) == 1
+
+
 def test_a_child_that_names_a_look_alike_folder_is_started(tmp_path):
     before = guard.mark()
     done = subprocess.run([sys.executable, "-c", "import sys; print(sys.argv[1])",
@@ -334,9 +348,13 @@ def test_the_suites_own_environment_guards_a_child_with_no_help():
     child with the environment it inherited gets a guarded one."""
     assert guard.CHILD_PATH in os.environ["PYTHONPATH"].split(os.pathsep)
     assert os.environ[guard.ROOTS_ENV].split(os.pathsep) == list(guard.roots())
+    # The environment as it was inherited, less the variable that names a log, so that
+    # this child's refusal, which is asked for, is not written down as a stray read.
+    env = {name: value for name, value in os.environ.items() if name != guard.GUARD_LOG_ENV}
     done = subprocess.run([sys.executable, "-c", CHILD], capture_output=True, text=True,
-                          input=HOME + r"\.claude\never-there-for-the-guard-test.json")
-    assert json.loads(done.stdout.strip().splitlines()[-1])["guarded"] is True
+                          env=env, input=HOME + r"\.claude\never-there-for-the-guard-test.json")
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == {
+        "guarded": True, "outcome": "FileNotFoundError", "refused": 1}
 
 
 def test_an_isolated_child_is_not_guarded_which_is_the_known_limit(tmp_path):

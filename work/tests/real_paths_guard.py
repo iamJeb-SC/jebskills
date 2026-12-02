@@ -13,9 +13,11 @@ folder, C:\Git\PowerBI, C:\Git\desk and C:\Git\Cornerstone. Nothing else under t
 home is refused, because on the machine the fixture was written on Python itself and the
 temp folder live there. A path is compared in lower case with backslashes, with a long path
 prefix taken off, with dot-dot segments folded, and under the short 8.3 name of the user
-folder as well as the long one. A relative path is read against the working directory. A
-folder whose name only starts the same way, such as C:\Git\Cornerstone-Platform, is not
-refused. The checkout these tests sit in is never refused, wherever it was cloned.
+folder as well as the long one. A relative path is read against the working directory,
+which is the one thing the hook asks the system for, and only for a relative path. A
+device name such as nul is not a file there and is let through. A folder whose name only
+starts the same way, such as C:\Git\Cornerstone-Platform, is not refused. The checkout
+these tests sit in is never refused, wherever it was cloned.
 
 What the hook cannot see. Existence checks raise no audit event, so os.stat, Path.exists,
 is_file and is_dir still answer truthfully about a real folder, and a test that only asks
@@ -191,9 +193,14 @@ def _make_hook(state, events, ends):
         if event != "subprocess.Popen":
             return args[0] if blocked(folded(args[0])) else None
         program, line, cwd = args[0], args[1], args[2]
-        for path in (cwd, program):
-            if path is not None and blocked(folded(path)):
-                return path
+        if cwd is not None and blocked(folded(cwd)):
+            return cwd
+        if program is not None:
+            # A bare name such as git is looked up on PATH and is not a file in the
+            # working directory, so only a program given with a folder is a path.
+            text = fsdecode(program)
+            if ("\\" in text or "/" in text) and blocked(folded(text)):
+                return program
         parts = (line,) if isinstance(line, (str, bytes)) or not hasattr(line, "__iter__") \
             else tuple(line)
         for part in parts:
