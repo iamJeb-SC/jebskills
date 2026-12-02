@@ -2288,11 +2288,11 @@ class TestRoundThree(GateCase):
     def real_tooling_roots(self):
         """The real checkout and installed copy as tooling roots, beside the test's own, so
         the gate's test files read as the gate's code the way they do live."""
-        patcher = mock.patch.object(action_class, "TOOLING_ROOTS", (
+        # Rebound, and put back by tearDown with the rest. A patcher stopped by a cleanup
+        # ran after tearDown and left the test's own roots behind for every later test.
+        action_class.TOOLING_ROOTS = (
             self.tooling, Path(r"C:\Git\PowerBI\_Tooling\work"),
-            Path(r"C:\Users\jon.eberly\.claude\hooks\work")))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+            Path(r"C:\Users\jon.eberly\.claude\hooks\work"))
 
     def test_r9_an_orphaned_only_session_may_run_the_test_suites(self):
         self.real_tooling_roots()
@@ -2606,11 +2606,11 @@ class TestRoundFour(GateCase):
                                 tool_input={"command": command}))
 
     def real_tooling_roots(self):
-        patcher = mock.patch.object(action_class, "TOOLING_ROOTS", (
+        # Rebound, and put back by tearDown with the rest. A patcher stopped by a cleanup
+        # ran after tearDown and left the test's own roots behind for every later test.
+        action_class.TOOLING_ROOTS = (
             self.tooling, Path(r"C:\Git\PowerBI\_Tooling\work"),
-            Path(r"C:\Users\jon.eberly\.claude\hooks\work")))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+            Path(r"C:\Users\jon.eberly\.claude\hooks\work"))
 
     def script(self, name, body="print(1)\n"):
         path = self.tmp / name
