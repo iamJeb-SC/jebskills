@@ -10,13 +10,10 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 import action_class
-import policy
-import preprod_store
-import readers
-import run_record
 from hooks import gate_production as gate
-from hooks import notify_finished, usage_state
 
 from . import pinned
 
@@ -36,59 +33,124 @@ MAYBE_PROTECTED = (
     r"|usercustomize|\.pth\b|state[\\/]+work|[\\/]work\b")
 
 
-def test_the_paths_are_the_ones_the_package_used_to_spell_out(monkeypatch):
-    monkeypatch.delenv("CLAUDE_IMAGE_PATH", raising=False)
-    assert action_class.MARKER_STORE == STATE
-    assert action_class.TOOLING_ROOTS == (Path(r"C:\Git\PowerBI\_Tooling\work"), INSTALLED)
-    assert action_class.SETTINGS_FILE == HOME / ".claude" / "settings.json"
-    assert action_class._INSTALLED_COPY == INSTALLED
-    assert run_record.DEFAULT_ROOT == STATE
-    assert run_record.INSTALLED_ROOT == INSTALLED
-    assert preprod_store.STORE_DIR == STATE
-    assert readers.DEFAULT_CACHE_DIR == STATE
-    assert policy.CACHE_PATH == STATE / "policy-cache.json"
-    assert notify_finished.CACHE_DIR == HOME / ".claude" / "cache" / "work_notify"
-    assert usage_state.CACHE_DIR == HOME / ".claude" / "cache" / "usage"
-    assert run_record._claude_image() == HOME / ".local" / "bin" / "claude.exe"
-    assert gate.MARKER_DIR == STATE / "markers"
+FRESH = """
+import json, os
+os.environ.pop("CLAUDE_IMAGE_PATH", None)
+import action_class, policy, preprod_store, readers, run_record
+from hooks import gate_production as gate
+from hooks import notify_finished, usage_state
+print("RESULT " + json.dumps({
+    "MARKER_STORE": str(action_class.MARKER_STORE),
+    "TOOLING_ROOTS": [str(root) for root in action_class.TOOLING_ROOTS],
+    "SETTINGS_FILE": str(action_class.SETTINGS_FILE),
+    "_INSTALLED_COPY": str(action_class._INSTALLED_COPY),
+    "DEFAULT_ROOT": str(run_record.DEFAULT_ROOT),
+    "INSTALLED_ROOT": str(run_record.INSTALLED_ROOT),
+    "RUNS_DIR": str(run_record.RUNS_DIR),
+    "STORE_DIR": str(preprod_store.STORE_DIR),
+    "DEFAULT_CACHE_DIR": str(readers.DEFAULT_CACHE_DIR),
+    "CACHE_PATH": str(policy.CACHE_PATH),
+    "notify": str(notify_finished.CACHE_DIR), "usage": str(usage_state.CACHE_DIR),
+    "image": str(run_record._claude_image()), "MARKER_DIR": str(gate.MARKER_DIR),
+    "launchers": [str(path) for path in action_class.launcher_directories()],
+    "PROD_HOSTS": list(action_class.PROD_HOSTS),
+    "ALWAYS_PRODUCTION": action_class.ALWAYS_PRODUCTION,
+    "PREPROD_HOSTS": list(action_class.PREPROD_HOSTS),
+    "PREPROD_DATABASES": action_class.PREPROD_DATABASES,
+    "ACCEPTED_HOSTS": list(preprod_store.ACCEPTED_HOSTS),
+    "REFUSED_SCHEMAS": list(preprod_store.REFUSED_SCHEMAS),
+    "TARGETS": list(readers.TARGETS), "REPO": readers.REPO.as_posix(),
+    "SCRIPT": readers.SCRIPT.as_posix(), "CATALOG": readers.CATALOG.as_posix(),
+    "CORPUS": readers.CORPUS.as_posix(),
+    "ORG": policy.ORG, "TRACKER_KIND": policy.TRACKER_KIND,
+    "fragment": gate._PROTECTED_FRAGMENT.pattern, "maybe": gate._MAYBE_PROTECTED.pattern,
+    "ignore_case": bool(gate._PROTECTED_FRAGMENT.flags & gate._MAYBE_PROTECTED.flags & 2),
+    "use_other": action_class._USE_OTHER.pattern,
+    "shape": action_class.TOOLING_SHAPE, "desk_shape": action_class.DESK_TOOLING_SHAPE,
+    "suites": [list(shape) for shape in gate._SUITE_SHAPES],
+    "label": action_class.WORK_TOOLING_LABEL, "desk_label": action_class.DESK_TOOLING_LABEL,
+    "tilde": str(action_class.expand_home("~")),
+    "tilde_settings": str(action_class.expand_home("~/.claude/settings.json")),
+    "tilde_text": [action_class.expand_home_text("~/x/*.py"),
+                   action_class.expand_home_text("~" + chr(92) + "x")],
+    "not_a_tilde": str(action_class.expand_home("C:/x/~/y")),
+    "settings_by_tilde": action_class.is_settings_file("~/.claude/settings.json", "D:/anywhere"),
+    "store_by_tilde": action_class.under_marker_store(
+        "~/.claude/state/work/markers/a.json", "D:/anywhere"),
+    "within_by_tilde": run_record.within(run_record.DEFAULT_ROOT, "~/.claude/state/work/runs"),
+}))
+"""
 
 
-def test_the_employer_values_are_the_ones_the_package_used_to_spell_out():
-    assert action_class.PROD_HOSTS == ("prddb09", "sdproddw", "aqprodintegrations", "prdsql")
-    assert action_class.ALWAYS_PRODUCTION == {"sdproddw": ("cust",)}
-    assert action_class.PREPROD_HOSTS == ("sdproddw",)
-    assert action_class.PREPROD_DATABASES == {"sdproddw": "sdproddw"}
-    assert preprod_store.ACCEPTED_HOSTS == ("sdproddw",)
-    assert preprod_store.REFUSED_SCHEMAS == ("cust",)
-    assert readers.TARGETS == ("prddb09", "sdproddw", "e20", "e21", "e50")
-    assert Path(readers.REPO) == Path("C:/Git/PowerBI")
-    assert policy.ORG == "https://sevencorners.visualstudio.com/"
-    assert policy.TRACKER_KIND == "ado"
+@pytest.fixture(scope="module")
+def fresh(tmp_path_factory):
+    """What a fresh interpreter pinned to the fixture works out. Read in a child, because
+    tests elsewhere in the suite rebind these names, and one that did not put a name back
+    would otherwise decide what this module sees."""
+    elsewhere = tmp_path_factory.mktemp("another-home")
+    fixture = Path(__file__).resolve().parent / "site_fixture.json"
+    return pinned.result_of(pinned.run_code(FRESH, fixture, elsewhere,
+                                            LOCALAPPDATA=str(elsewhere / "local")))
 
 
-def test_the_patterns_built_from_the_tooling_root_are_character_for_character_the_old_ones():
+def test_the_paths_are_the_ones_the_package_used_to_spell_out(fresh):
+    assert fresh["MARKER_STORE"] == str(STATE)
+    assert fresh["TOOLING_ROOTS"] == [r"C:\Git\PowerBI\_Tooling\work", str(INSTALLED)]
+    assert fresh["SETTINGS_FILE"] == str(HOME / ".claude" / "settings.json")
+    assert fresh["_INSTALLED_COPY"] == str(INSTALLED)
+    assert fresh["DEFAULT_ROOT"] == str(STATE) and fresh["RUNS_DIR"] == str(STATE / "runs")
+    assert fresh["INSTALLED_ROOT"] == str(INSTALLED)
+    assert fresh["STORE_DIR"] == str(STATE) and fresh["DEFAULT_CACHE_DIR"] == str(STATE)
+    assert fresh["CACHE_PATH"] == str(STATE / "policy-cache.json")
+    assert fresh["notify"] == str(HOME / ".claude" / "cache" / "work_notify")
+    assert fresh["usage"] == str(HOME / ".claude" / "cache" / "usage")
+    assert fresh["image"] == str(HOME / ".local" / "bin" / "claude.exe")
+    assert fresh["MARKER_DIR"] == str(STATE / "markers")
+    assert str(HOME / "AppData" / "Local" / "Programs" / "Python" / "Launcher") in (
+        fresh["launchers"])
+
+
+def test_the_employer_values_are_the_ones_the_package_used_to_spell_out(fresh):
+    assert fresh["PROD_HOSTS"] == ["prddb09", "sdproddw", "aqprodintegrations", "prdsql"]
+    assert fresh["ALWAYS_PRODUCTION"] == {"sdproddw": ["cust"]}
+    assert fresh["PREPROD_HOSTS"] == ["sdproddw"]
+    assert fresh["PREPROD_DATABASES"] == {"sdproddw": "sdproddw"}
+    assert fresh["ACCEPTED_HOSTS"] == ["sdproddw"] and fresh["REFUSED_SCHEMAS"] == ["cust"]
+    assert fresh["TARGETS"] == ["prddb09", "sdproddw", "e20", "e21", "e50"]
+    assert fresh["REPO"] == "C:/Git/PowerBI"
+    assert fresh["CATALOG"] == "C:/Git/PowerBI/_SqlCatalog"
+    assert fresh["SCRIPT"] == "C:/Git/PowerBI/_SqlCatalog/_scripts/Find-ImpactedObjects.ps1"
+    assert fresh["CORPUS"] == "C:/Git/PowerBI/PowerBI_Files"
+    assert fresh["ORG"] == "https://sevencorners.visualstudio.com/"
+    assert fresh["TRACKER_KIND"] == "ado"
+
+
+def test_the_patterns_built_from_the_tooling_root_are_character_for_character_the_old_ones(
+        fresh):
+    assert fresh["fragment"] == PROTECTED_FRAGMENT
+    assert fresh["maybe"] == MAYBE_PROTECTED
+    assert fresh["ignore_case"] is True
+    assert fresh["use_other"] == r"\buse\s+\[?\"?(?!sdproddw\b)\w"
+    assert fresh["shape"] == ["_tooling", "work"] and fresh["desk_shape"] == ["_tooling", "desk"]
+    assert fresh["suites"] == [["_tooling", "work", "tests"], ["_tooling", "desk", "tests"]]
+    assert fresh["label"] == "the work tooling directory (_Tooling\\work)"
+    assert fresh["desk_label"] == "the desk's own code (_Tooling\\desk)"
+    # The patterns this process compiled when it was imported are the same ones, since a
+    # test can rebind a path but nothing rebinds a compiled pattern.
     assert gate._PROTECTED_FRAGMENT.pattern == PROTECTED_FRAGMENT
     assert gate._MAYBE_PROTECTED.pattern == MAYBE_PROTECTED
     assert gate._PROTECTED_FRAGMENT.flags & re.I and gate._MAYBE_PROTECTED.flags & re.I
-    assert action_class._USE_OTHER.pattern == r"\buse\s+\[?\"?(?!sdproddw\b)\w"
-    assert action_class.TOOLING_SHAPE == ("_tooling", "work")
-    assert action_class.DESK_TOOLING_SHAPE == ("_tooling", "desk")
-    assert gate._SUITE_SHAPES == (("_tooling", "work", "tests"), ("_tooling", "desk", "tests"))
-    assert action_class.WORK_TOOLING_LABEL == "the work tooling directory (_Tooling\\work)"
-    assert action_class.DESK_TOOLING_LABEL == "the desk's own code (_Tooling\\desk)"
 
 
-def test_a_tilde_is_the_pinned_home_and_not_the_home_of_whoever_runs_the_suite():
+def test_a_tilde_is_the_pinned_home_and_not_the_home_of_whoever_runs_the_suite(fresh):
+    # The child's own home variables point at a folder under the temp directory, so a tilde
+    # that came out as that folder would be the home of whoever runs the suite.
+    assert fresh["tilde"] == str(HOME)
+    assert fresh["tilde_settings"] == str(HOME / ".claude" / "settings.json")
+    assert fresh["tilde_text"] == [str(HOME) + "/x/*.py", str(HOME) + "\\x"]
+    assert fresh["not_a_tilde"] == str(Path("C:/x/~/y"))
+    assert fresh["settings_by_tilde"] and fresh["store_by_tilde"] and fresh["within_by_tilde"]
     assert action_class.expand_home("~") == HOME
-    assert action_class.expand_home("~/.claude/settings.json") == HOME / ".claude" / "settings.json"
-    assert action_class.expand_home_text("~/x/*.py") == str(HOME) + "/x/*.py"
-    assert action_class.expand_home_text("~\\x") == str(HOME) + "\\x"
-    assert action_class.expand_home("C:/x/~/y") == Path("C:/x/~/y")
-    assert action_class.is_settings_file("~/.claude/settings.json", "D:/anywhere")
-    assert action_class.under_marker_store("~/.claude/state/work/markers/a.json", "D:/anywhere")
-    assert run_record.within(STATE, "~/.claude/state/work/runs")
-    assert HOME / "AppData" / "Local" / "Programs" / "Python" / "Launcher" in (
-        action_class.launcher_directories())
 
 
 PROBE = """
