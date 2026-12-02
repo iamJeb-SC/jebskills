@@ -4,7 +4,7 @@
 
 `/desk` is a foreman. It plans work, saves a prompt per run and opens it as a station on the nodeterm canvas, falling back to a launch line I paste into a fresh session when canvas control is not available, checks what comes back against data, and tells me at close what actually changed. It never builds. One desk runs per concern, each as its own session addressed by the name and ref `ListAgents` prints for it, and its context is the scarce resource, so most rules below exist to protect it.
 
-`/orchestrate` is a separate thing for later, taking one epic and owning it for weeks. The desk is one concern's foreman. The seed for both is `Analytics Team/Repeat Purchase Measurement & Customer Value Reporting/docs/Epic-94244-Orchestration.md`, which I wrote by hand and which this is meant to replace with something repeatable.
+A command that takes one epic and owns it for weeks is a separate thing for later. The desk is one concern's foreman. The seed for both is `Analytics Team/Repeat Purchase Measurement & Customer Value Reporting/docs/Epic-94244-Orchestration.md`, which I wrote by hand and which this is meant to replace with something repeatable.
 
 This is the small version. An earlier draft carried a gate hook, deploy locks, an inbox file and a per run file, and three separate reviews on 2026-09-09 killed all four. What they cost is listed under "Cut and why" so nobody rebuilds them without a reason.
 
@@ -204,4 +204,4 @@ A per run markdown file. It would be a third copy of the completion comment and 
 
 ## Not building
 
-No poller and no daemon. No `/orchestrate` yet, and no epic ledger automation, which stays hand written until the desk has run for a while and shown what it needs.
+No poller and no daemon. No epic owner command yet, and no epic ledger automation, which stays hand written until the desk has run for a while and shown what it needs.
