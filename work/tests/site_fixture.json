@@ -1,0 +1,33 @@
+{
+  "home": "C:\\Users\\jon.eberly",
+  "site": {
+    "tracker": {
+      "kind": "ado",
+      "org": "https://sevencorners.visualstudio.com/",
+      "owner": "jon.eberly@sevencorners.com",
+      "project_team": {"Axis Code": "Platform Engineering"},
+      "no_unattended_move": ["Business Intelligence"]
+    },
+    "production": {
+      "hosts": ["prddb09", "sdproddw", "aqprodintegrations", "prdsql"],
+      "always": {"sdproddw": ["cust"]},
+      "preprod_hosts": ["sdproddw"],
+      "refused_schemas": ["cust"]
+    },
+    "catalog": {
+      "repo": "C:/Git/PowerBI",
+      "targets": ["prddb09", "sdproddw", "e20", "e21", "e50"],
+      "default_target": "sdproddw"
+    },
+    "desk": {
+      "root": "C:\\Git\\desk"
+    },
+    "canvas": {
+      "shim": null
+    },
+    "install": {
+      "tooling_root": "C:\\Git\\PowerBI\\_Tooling",
+      "python": "C:/Users/Jon.Eberly/AppData/Local/Programs/Python/Launcher/py.exe"
+    }
+  }
+}
