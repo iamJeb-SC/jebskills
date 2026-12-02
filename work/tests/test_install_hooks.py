@@ -33,6 +33,9 @@ HOOK_FILES = ["__init__.py", "gate_production.py", "gate_prompt.py", "gate_stop.
               "sweep_session.py", "usage_state.py", "usage_guard.py", "notify_finished.py",
               "show_toast.ps1"]
 TOOLING_ROOT = Path(install_hooks.__file__).resolve().parent.parent.parent
+# Whether the folder this suite stands in is the root of a git checkout. True in a clone and
+# false in a copy exported to a plain folder, and the installer has to say whichever it is.
+IS_CHECKOUT = (TOOLING_ROOT / ".git").exists()
 
 
 @pytest.fixture(autouse=True)
@@ -139,7 +142,8 @@ def test_the_site_file_is_the_sites_content_plus_what_the_installer_found(
     install(home, site_folder(tmp_path))
     written = site_of(home)
     wanted = json.loads(json.dumps(FIXTURE["site"]))
-    wanted["install"] = {"tooling_root": str(TOOLING_ROOT), "python": launcher.as_posix()}
+    wanted["install"] = {"tooling_root": str(TOOLING_ROOT), "tooling_is_checkout": IS_CHECKOUT,
+                         "python": launcher.as_posix()}
     assert written == wanted
     assert (TOOLING_ROOT / "work" / "install" / "install_hooks.py").is_file()
     # And siteconfig reads it back as the site it is.
@@ -181,6 +185,7 @@ def test_the_rest_of_the_site_folder_is_copied_and_the_additions_notes_are_not(h
 def test_with_no_site_the_file_holds_the_install_section_alone(home, launcher, capsys):
     assert install(home) == 0
     assert site_of(home) == {"install": {"tooling_root": str(TOOLING_ROOT),
+                                         "tooling_is_checkout": IS_CHECKOUT,
                                          "python": launcher.as_posix()}}
     assert entries_of(home) == BASELINE
     assert not (installed(home) / "site").exists()
@@ -336,6 +341,31 @@ def test_the_tooling_root_is_the_folder_that_holds_desk_and_work():
     assert install_hooks.TOOLING_ROOT == TOOLING_ROOT
     assert install_hooks.SOURCE == TOOLING_ROOT / "work"
     assert (install_hooks.SOURCE / "action_class.py").is_file()
+
+
+@pytest.mark.parametrize("marker,wanted", [("a .git folder", True), ("a .git file", True),
+                                           ("no .git at all", False)])
+def test_the_installer_records_whether_the_tooling_root_is_a_checkout_root(
+        home, tmp_path, monkeypatch, marker, wanted):
+    # A clone has a .git folder at its root and a worktree has a .git file. A tooling
+    # folder one level inside a larger repository has neither.
+    root = tmp_path / "repos" / "skills"
+    root.mkdir(parents=True)
+    if marker == "a .git folder":
+        (root / ".git").mkdir()
+    elif marker == "a .git file":
+        (root / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
+    monkeypatch.setattr(install_hooks, "TOOLING_ROOT", root)
+    install(home)
+    section = site_of(home)["install"]
+    assert section["tooling_root"] == str(root)
+    assert section["tooling_is_checkout"] is wanted
+    # A site folder that says otherwise does not win: the installer found it out itself.
+    folder = site_folder(tmp_path, {"install": {"tooling_is_checkout": not wanted,
+                                                "tooling_root": "D:/somewhere/else"}})
+    install(home, folder)
+    assert site_of(home)["install"]["tooling_is_checkout"] is wanted
+    assert site_of(home)["install"]["tooling_root"] == str(root)
 
 
 def test_nothing_in_the_installer_is_worked_out_before_the_home_is_known(home):

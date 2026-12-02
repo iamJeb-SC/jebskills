@@ -3,6 +3,12 @@
 The project is read off the item rather than assumed, because items moved between
 projects in July 2026. Ownership is checked the way ado_note.py checks it, since every
 downstream action either notifies the assignee or changes their item.
+
+Where the tracker lives and whose items a run may touch come from the site config, as
+tracker.org and tracker.owner. An install whose site config names no tracker, which is
+also what a missing site file means, still imports this module. Every function here that
+would reach the tracker then raises NoTracker before az is started, a token is asked for
+or a URL is opened, and tracker.py is the door to use instead.
 """
 
 import json
@@ -12,18 +18,53 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-ORG = "https://sevencorners.visualstudio.com/"
+import siteconfig
+
+def _with_one_slash(value):
+    """An organisation url ending in exactly one slash, or None when the site names none."""
+    text = str(value or "").strip().rstrip("/")
+    return text + "/" if text else None
+
+
+# What kind of tracker this install has. Anything but ado is no tracker at all.
+TRACKER_KIND = str(siteconfig.get("tracker.kind") or "none").strip().lower()
+# Where the tracker lives. Every url below is built by writing a path straight after it.
+ORG = _with_one_slash(siteconfig.get("tracker.org"))
 ADO_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798"
 WIT_API = "7.1"
 COMMENTS_API = "7.1-preview.3"
-OWNER_MAIL = "jon.eberly@sevencorners.com"
+# The mailbox whose items a run may touch, lower case, or None when the site names none.
+OWNER_MAIL = str(siteconfig.get("tracker.owner") or "").strip().lower() or None
 
 AC_TYPES = {"User Story", "Maintenance", "Research", "Compliance"}
 AC_FIELD = "Microsoft.VSTS.Common.AcceptanceCriteria"
 DESCRIPTION = "System.Description"
 
+NO_TRACKER = ("no tracker is configured on this machine (tracker.kind in the site config "
+              "is %s), so %s reached nothing: az was not started and no URL was opened. "
+              "The tracker module is the door to use here; it keeps the item as a notes "
+              "file.")
+
+
+class NoTracker(SystemExit):
+    """A function that reaches the tracker was called on an install that has none.
+
+    A SystemExit like every other refusal in this module, so a caller that already
+    catches those catches this one too.
+    """
+
+
+def require_tracker(doing):
+    """Raise unless this install has a tracker to reach. doing names the caller."""
+    if TRACKER_KIND != "ado":
+        raise NoTracker(NO_TRACKER % (TRACKER_KIND, doing))
+    if not ORG:
+        raise SystemExit("the site config names a tracker but no tracker.org, so %s has "
+                         "no address to reach" % doing)
+
 
 def token():
+    require_tracker("ado_read.token")
     cmd = ("az account get-access-token --resource %s --query accessToken -o tsv"
            % ADO_RESOURCE)
     proc = subprocess.run(cmd, shell=True, capture_output=True, text=True)
@@ -33,6 +74,7 @@ def token():
 
 
 def request(url, tok, method="GET", body=None, content_type="application/json-patch+json"):
+    require_tracker("ado_read.request")
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("Authorization", "Bearer %s" % tok)
@@ -51,6 +93,9 @@ def scope_field(wit_type):
 
 
 def assert_owned(fields, item):
+    if not OWNER_MAIL:
+        raise SystemExit("refusing to touch #%s: the site config names no tracker.owner "
+                         "to check its assignee against" % item)
     assigned = (fields.get("System.AssignedTo") or {}).get("uniqueName", "")
     if not assigned:
         raise SystemExit("refusing to touch #%s: it has no assignee" % item)
@@ -60,6 +105,7 @@ def assert_owned(fields, item):
 
 
 def read_item(item, check_owner=True):
+    require_tracker("ado_read.read_item")
     tok = token()
     url = "%s_apis/wit/workitems/%s?$expand=all&api-version=%s" % (ORG, item, WIT_API)
     raw = request(url, tok)
@@ -78,6 +124,7 @@ def read_item(item, check_owner=True):
 
 
 def parent_chain(item):
+    require_tracker("ado_read.parent_chain")
     chain = []
     current = item
     for _ in range(6):
@@ -92,6 +139,7 @@ def parent_chain(item):
 
 
 def comments(item):
+    require_tracker("ado_read.comments")
     tok = token()
     project = read_item(item)["project"]
     url = ("%s%s/_apis/wit/workItems/%s/comments?api-version=%s"

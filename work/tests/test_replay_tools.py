@@ -216,3 +216,90 @@ def test_the_same_tree_as_a_hobby_install_loses_the_host_class_and_nothing_else(
     assert "LOOSER in the run session, command 1" in said
     assert "siteconfig pinned to home %s with an empty site" % home in said
     assert list(home.iterdir()) == []
+
+
+def write_corpus(path, cwd, commands):
+    path.write_text("".join(json.dumps({"tool": "Bash", "command": command, "cwd": str(cwd)})
+                            + "\n" for command in commands), encoding="utf-8")
+    return path
+
+
+def test_a_second_corpus_compares_each_command_with_its_moved_self(tmp_path, capsys):
+    # The same code under two sites. In the old one the tooling is a folder inside a larger
+    # repository. In the new one it is a checkout of its own, so a worktree of it is a
+    # folder named for it. Each command is given to the new tree as it would be typed
+    # after the move, and the gate has to say the same thing about both.
+    home = tmp_path / "home"
+    home.mkdir()
+    cwd = tmp_path / "somewhere"
+    cwd.mkdir()
+    big, skills = tmp_path / "repos" / "big", tmp_path / "repos" / "skills"
+    trees = tmp_path / "trees"
+    old_pin, new_pin = tmp_path / "old-pin.json", tmp_path / "new-pin.json"
+    old_pin.write_text(json.dumps({"home": str(home), "site": {
+        "install": {"tooling_root": str(big / "_Tooling")}}}), encoding="utf-8")
+    new_pin.write_text(json.dumps({"home": str(home), "site": {
+        "install": {"tooling_root": str(skills), "tooling_is_checkout": True}}}),
+        encoding="utf-8")
+    old = write_corpus(tmp_path / "old.jsonl", cwd, [
+        'rm "%s"' % (big / "_Tooling" / "work" / "policy.py"),
+        'rm "%s"' % (trees / "big-ab-1" / "_Tooling" / "desk" / "store.py"),
+        'cp m.py "%s"' % (trees / "big-ab-1" / "_Tooling" / "work" / "run_record.py"),
+        "git status",
+        'rm "%s"' % (trees / "big-ab-1" / "notes.txt"),
+    ])
+    new = write_corpus(tmp_path / "new.jsonl", cwd, [
+        'rm "%s"' % (skills / "work" / "policy.py"),
+        'rm "%s"' % (trees / "skills-ab-1" / "desk" / "store.py"),
+        'cp m.py "%s"' % (trees / "skills-ab-1" / "work" / "run_record.py"),
+        "git status",
+        'rm "%s"' % (trees / "skills-ab-1" / "notes.txt"),
+    ])
+    code = replay.main([str(old), "--new-corpus", str(new), "--old", str(WORK), "--new", str(WORK),
+                        "--old-pin", str(old_pin), "--new-pin", str(new_pin), "--jobs", "1",
+                        "--lookups", "unmeasured"])
+    said = capsys.readouterr().out
+    assert code == 0, said
+    assert "given its own corpus, in which 4 of the 5 calls differ" in said
+    assert "decisions tighter: 0" in said and "decisions looser:  0" in said
+    assert "classes changed:   0" in said
+    # Three writes to the tooling were refused on each side, for the run and for the desk.
+    assert said.count("run session 3, desk session 3") == 2, said
+    assert list(home.iterdir()) == []
+
+
+def test_the_move_goes_unprotected_without_the_checkout_key(tmp_path, capsys):
+    # The control for the test above: the same two corpora with the key left out of the new
+    # site. The worktree copies are then nobody's, and the replay says so as looser.
+    home = tmp_path / "home"
+    home.mkdir()
+    cwd = tmp_path / "somewhere"
+    cwd.mkdir()
+    big, skills = tmp_path / "repos" / "big", tmp_path / "repos" / "skills"
+    trees = tmp_path / "trees"
+    old_pin, new_pin = tmp_path / "old-pin.json", tmp_path / "new-pin.json"
+    old_pin.write_text(json.dumps({"home": str(home), "site": {
+        "install": {"tooling_root": str(big / "_Tooling")}}}), encoding="utf-8")
+    new_pin.write_text(json.dumps({"home": str(home), "site": {
+        "install": {"tooling_root": str(skills)}}}), encoding="utf-8")
+    old = write_corpus(tmp_path / "old.jsonl", cwd, [
+        'rm "%s"' % (trees / "big-ab-1" / "_Tooling" / "desk" / "store.py")])
+    new = write_corpus(tmp_path / "new.jsonl", cwd, [
+        'rm "%s"' % (trees / "skills-ab-1" / "desk" / "store.py")])
+    code = replay.main([str(old), "--new-corpus", str(new), "--old", str(WORK), "--new", str(WORK),
+                        "--old-pin", str(old_pin), "--new-pin", str(new_pin), "--jobs", "1",
+                        "--lookups", "unmeasured"])
+    said = capsys.readouterr().out
+    assert code == 1, said
+    assert "decisions looser:  2" in said
+    assert "as the new tree was given it" in said
+
+
+def test_two_corpora_of_different_lengths_are_refused(tmp_path):
+    cwd = tmp_path / "somewhere"
+    cwd.mkdir()
+    old = write_corpus(tmp_path / "old.jsonl", cwd, ["git status", "ls"])
+    new = write_corpus(tmp_path / "new.jsonl", cwd, ["git status"])
+    with pytest.raises(SystemExit) as stopped:
+        replay.main([str(old), "--new-corpus", str(new), "--old", str(WORK), "--new", str(WORK)])
+    assert "line for line" in str(stopped.value)

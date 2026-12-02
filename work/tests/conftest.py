@@ -17,6 +17,7 @@ function from run_record._real_caller_owns_a_run.
 
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,15 @@ FIXTURE = json.loads(FIXTURE_FILE.read_text(encoding="utf-8"))
 
 siteconfig.pin(site=FIXTURE["site"], home=FIXTURE["home"])
 os.environ[siteconfig.PIN_ENV] = str(FIXTURE_FILE)
+
+# The tone lint the tracker writer imports is loaded here from this checkout's scripts
+# folder, before ado_write goes looking for it under the pinned home. That home is a real
+# folder only on the machine the fixture was written on, so without this the suite read an
+# installed file there and failed at import on every other machine.
+REPO_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+if (REPO_SCRIPTS / "ai_tone.py").is_file():
+    sys.path.insert(0, str(REPO_SCRIPTS))
+    import ai_tone  # noqa: E402,F401
 
 import run_record  # noqa: E402
 
