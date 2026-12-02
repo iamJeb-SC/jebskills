@@ -78,6 +78,26 @@ def labels(findings):
     return [(f[0], f[2]) for f in findings]
 
 
+@pytest.fixture
+def strict_checkout(tmp_path):
+    """A checkout of the strict repository under tmp, as a prefix that ends in a slash.
+
+    The folder has the name the company pin lists and a .git entry, which is what makes a
+    folder on disk a checkout, and it holds the helpers folder the integration test rule
+    reads its names from. The rules that read a checkout read this one, so no test here
+    opens a real checkout of that name, which exists on the machine the pin was written on
+    and nowhere else.
+    """
+    root = tmp_path / "Cornerstone"
+    helpers = root / "apps" / "hcrm" / "test" / "helpers"
+    helpers.mkdir(parents=True)
+    (root / ".git").write_text("gitdir: nowhere\n", encoding="utf-8")
+    (helpers / "errors.ts").write_text(
+        "export class RolledBack extends Error {}\nexport function onlyInThisCheckout() {}\n",
+        encoding="utf-8")
+    return str(root).replace("\\", "/") + "/"
+
+
 def hook_child(child, path, content, **kwargs):
     payload = {"tool_name": "Write", "tool_input": {"file_path": path, "content": content}}
     done = child([kwargs.pop("hook", HOOK)], stdin=json.dumps(payload), **kwargs)
@@ -112,15 +132,15 @@ def test_the_hobby_default_is_no_strict_repo(pin, capsys):
 
 
 @pytest.mark.parametrize("rel,mode,text", CASES, ids=[c[0] for c in CASES])
-def test_hobby_mode_gives_a_folder_with_the_company_name_only_the_general_findings(pin, rel, mode, text):
-    strict = ai_tone.scan_path(text, CS + rel, mode)
+def test_hobby_mode_gives_a_folder_with_the_company_name_only_the_general_findings(pin, strict_checkout, rel, mode, text):
+    strict = ai_tone.scan_path(text, strict_checkout + rel, mode)
     pin(site={})
-    hobby = ai_tone.scan_path(text, CS + rel, mode)
+    hobby = ai_tone.scan_path(text, strict_checkout + rel, mode)
     elsewhere = ai_tone.scan_path(text, OTHER + rel, mode)
     assert hobby == elsewhere, (hobby, elsewhere)
     assert hobby != strict, "the case does not tell the strict rules from the general ones"
-    assert ai_tone.doc_kind(CS + rel) is None
-    assert hook_run("Write", CS + rel, content=text) == hook_run("Write", OTHER + rel, content=text)
+    assert ai_tone.doc_kind(strict_checkout + rel) is None
+    assert hook_run("Write", strict_checkout + rel, content=text) == hook_run("Write", OTHER + rel, content=text)
 
 
 def test_hobby_mode_findings_named(pin):
@@ -221,14 +241,32 @@ def test_other_names_get_the_same_anchoring(pin, company_site):
     assert labels(ai_tone.scan_path(JSDOC, CS + "apps/a.ts", "code")) == [(WARN, GENERIC_JSDOC_LABEL)]
 
 
-def test_no_message_names_a_repository():
+def test_no_message_names_a_repository(strict_checkout):
     seen = 0
     for rel, mode, text in CASES:
-        for finding in ai_tone.scan_path(text, CS + rel, mode):
+        for finding in ai_tone.scan_path(text, strict_checkout + rel, mode):
             seen += 1
             assert "cornerstone" not in finding[2].lower(), finding
     assert seen >= len(CASES), seen
-    assert (BLOCK, STRICT_JSDOC_LABEL) in labels(ai_tone.scan_path(JSDOC, CS + "apps/hcrm/lib/thing.ts", "code"))
+    assert (BLOCK, STRICT_JSDOC_LABEL) in labels(ai_tone.scan_path(JSDOC, strict_checkout + "apps/hcrm/lib/thing.ts", "code"))
+
+
+def test_the_helper_names_come_from_the_checkout_being_linted(pin, strict_checkout):
+    """The integration test rule reads the names a test must not declare from the helpers
+    folder of the checkout the file is in. The two tests above used to reach that folder
+    in a real checkout, which answered by whatever it held that day."""
+    rel = "apps/hcrm/test/integration/a.integration.test.ts"
+    text = "function onlyInThisCheckout() {}\n"
+    assert "onlyInThisCheckout" in ai_tone._helper_names(strict_checkout + rel)
+    assert "RolledBack" in ai_tone._helper_names(strict_checkout + rel)
+    found = ai_tone.scan_path(text, strict_checkout + rel, "code")
+    assert any("onlyInThisCheckout" in finding[2] or "onlyInThisCheckout" in finding[3]
+               for finding in found), found
+    # A checkout of the same name with no helpers folder falls back to the built in names.
+    assert "onlyInThisCheckout" not in ai_tone._helper_names("D:/nowhere/Cornerstone/" + rel)
+    assert "RolledBack" in ai_tone._helper_names("D:/nowhere/Cornerstone/" + rel)
+    pin(site={})
+    assert ai_tone.scan_path(text, strict_checkout + rel, "code") == []
 
 
 # A site that cannot be read never stops the lint.

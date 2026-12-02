@@ -1474,11 +1474,19 @@ def test_finish_refuses_before_it_writes_when_the_finished_directory_is_the_real
     run_record.set_phase(94268, "paused")
     monkeypatch.setattr(run_record, "FINISHED_DIR",
                         run_record.DEFAULT_ROOT / "finished")
-    with pytest.raises(RuntimeError):
+    # The real folder is named here only as a value for the fence to refuse. That nothing
+    # reached it is shown by watching the two calls that would have, and not by listing
+    # it, which a test may not do.
+    reached = []
+    monkeypatch.setattr(run_record.os, "replace",
+                        lambda *args: reached.append(("replace",) + args))
+    monkeypatch.setattr(Path, "mkdir",
+                        lambda self, *args, **kwargs: reached.append(("mkdir", self)))
+    with pytest.raises(RuntimeError) as refused:
         run_record.finish(94268)
+    assert str(run_record.DEFAULT_ROOT / "finished") in str(refused.value)
+    assert reached == []
     assert run_record.record_path(94268).exists()
-    real_finished = run_record.DEFAULT_ROOT / "finished"
-    assert list(real_finished.glob("finished-94268-*")) == []
 
 
 def test_two_finishes_of_one_item_in_the_same_second_both_survive(repo):

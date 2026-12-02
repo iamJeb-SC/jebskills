@@ -1,12 +1,17 @@
 import datetime as dt
+import os
 
 import pytest
 
 import dispatch
+import siteconfig
 import threads
 
 
 AT = dt.datetime(2026, 9, 9, 13, 41)
+
+# Set to 1 to let one test read the nodeterm shim that is really installed.
+REAL_SHIM_ENV = "DESK_TEST_REAL_SHIM"
 
 
 def _open_concern(base, name="testdesk"):
@@ -846,13 +851,31 @@ def test_a_canvas_line_checks_the_brief_like_the_launch_line(canvas, tmp_path):
         dispatch.canvas_line("94266", d, "x", brief=twice, at=AT, desk=DESK)
 
 
-def test_the_unavailable_text_is_what_the_shim_prints():
+def test_the_unavailable_text_is_what_the_shim_prints(real_paths):
     """The desk falls back to the launch line on this exact text, so it is checked
-    against the shim on disk when the shim is there to read."""
-    shim = threads.Path(dispatch.SHIM)
-    if not shim.is_file():
-        pytest.skip("the nodeterm shim is not installed on this machine")
-    assert dispatch.CANVAS_UNAVAILABLE in shim.read_text(encoding="utf-8")
+    against the shim on disk when the shim can be read.
+
+    The shim the pinned site names sits under the fixture's home, which the real paths
+    guard keeps every test out of, so left alone this skips on every machine, the one the
+    fixture was written on included. To run the check against the nodeterm that is really
+    installed, set DESK_TEST_REAL_SHIM=1. The test then reads nodeterm's own file under the
+    real APPDATA, which is the one file the guard lets through, and only for this read.
+    """
+    if os.environ.get(REAL_SHIM_ENV) == "1":
+        roaming = os.environ.get("APPDATA")
+        shim = threads.Path(roaming).joinpath(*siteconfig.SHIM_PARTS) if roaming else None
+        if shim is None or not shim.is_file():
+            pytest.skip("%s is set and there is no nodeterm shim under APPDATA"
+                        % REAL_SHIM_ENV)
+        with real_paths.allowing(shim):
+            text = shim.read_text(encoding="utf-8")
+    else:
+        shim = threads.Path(dispatch.SHIM)
+        if real_paths.refuses(shim) or not shim.is_file():
+            pytest.skip("the nodeterm shim cannot be read from a test; set %s=1 to check "
+                        "the wording against the installed one" % REAL_SHIM_ENV)
+        text = shim.read_text(encoding="utf-8")
+    assert dispatch.CANVAS_UNAVAILABLE in text
 
 
 def test_the_launch_line_is_unchanged_by_the_canvas_route(launch):

@@ -157,7 +157,7 @@ PROBE = """
 import json
 import action_class
 from hooks import gate_production as gate
-checks = json.loads(sys.argv[1])
+checks = json.loads(sys.stdin.read())
 print("RESULT " + json.dumps({
     "roots": [str(root) for root in action_class.TOOLING_ROOTS],
     "shape": action_class.TOOLING_SHAPE, "desk_shape": action_class.DESK_TOOLING_SHAPE,
@@ -183,13 +183,17 @@ CLONE_PATHS = ["C:/Git/jebskills/work/action_class.py", "C:/Git/jebskills/desk/a
 
 def probe(tmp_path, site, paths):
     """(home, what a child pinned to this site said). paths is a list, or a function of the
-    child's home folder that gives one."""
+    child's home folder that gives one.
+
+    The paths go to the child on stdin. Some of them name the old tooling folder, which is
+    only text to be classified here, and a command line that named it would be refused by
+    the real paths guard as a child aimed at a real folder."""
     home = tmp_path / "home"
     home.mkdir()
     if callable(paths):
         paths = paths(home)
     pin = pinned.write_pin(tmp_path, site, home)
-    return home, pinned.result_of(pinned.run_code(PROBE, pin, home, args=[json.dumps(paths)]))
+    return home, pinned.result_of(pinned.run_code(PROBE, pin, home, stdin=json.dumps(paths)))
 
 
 def test_a_clone_under_another_name_protects_its_own_work_and_desk_folders(tmp_path):
