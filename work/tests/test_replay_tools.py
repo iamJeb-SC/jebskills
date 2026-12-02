@@ -99,12 +99,6 @@ def test_the_corpus_is_refused_inside_a_git_checkout(projects, tmp_path, capsys,
     assert "refusing to write the corpus" in said and str(checkout) in said
 
 
-def test_the_corpus_is_refused_inside_this_repository(projects, capsys):
-    out = WORK / "tools" / "corpus-that-must-not-be-written.jsonl"
-    assert corpus.main([str(out), "--projects", str(projects)]) == 2
-    assert not out.exists()
-
-
 def test_a_missing_transcripts_folder_is_said_and_not_an_empty_corpus(tmp_path, capsys):
     out = tmp_path / "corpus.jsonl"
     assert corpus.main([str(out), "--projects", str(tmp_path / "nowhere")]) == 2
@@ -145,10 +139,12 @@ def test_the_report_is_refused_inside_a_git_checkout(tmp_path, capsys):
     corpus_file = tmp_path / "corpus.jsonl"
     corpus_file.write_text(json.dumps({"tool": "Bash", "command": "ls", "cwd": "C:\\x"}) + "\n",
                            encoding="utf-8")
-    report = WORK / "tools" / "report-that-must-not-be-written.json"
+    checkout = tmp_path / "checkout"
+    (checkout / ".git").mkdir(parents=True)
+    report = checkout / "reports" / "report.json"
     assert replay.main([str(corpus_file), "--old", str(WORK), "--new", str(WORK),
                         "--report", str(report)]) == 2
-    assert not report.exists()
+    assert not report.parent.exists()
     assert "refusing to write the report" in capsys.readouterr().err
 
 
