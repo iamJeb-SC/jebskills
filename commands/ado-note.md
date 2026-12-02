@@ -46,10 +46,14 @@ that the root cause appears to be related to the audit trigger.`
 1. Resolve the work item id. Never assume the project from the number; the helper reads
    `System.TeamProject` off the item, because items moved projects in July 2026.
 2. Write the sentence.
-3. Post it:
+3. Post it. The helper is `ado_note.py` in the `scripts` folder under the user's `.claude`
+   folder. The command must carry that file's literal absolute path, written with forward
+   slashes, because a command gate on some machines refuses a path that holds a variable
+   or a tilde. So find the home folder first if you do not already know it, for example
+   with `echo "$USERPROFILE"`, and then type the full path into the command yourself:
 
 ```
-py -X utf8 "C:/Users/jon.eberly/.claude/scripts/ado_note.py" --id <N> --text "<sentence>"
+py -X utf8 "<home folder>/.claude/scripts/ado_note.py" --id <N> --text "<sentence>"
 ```
 
 Add `--dry-run` first if the sentence is worth showing Jon before it lands.
@@ -57,6 +61,9 @@ Add `--dry-run` first if the sentence is worth showing Jon before it lands.
 4. The helper refuses to post when anyone but Jon is the assignee, because a comment
    notifies the owner. If it refuses for that reason, show Jon the draft and stop.
 5. Report in one line in chat that the comment went up, with the item number.
+
+On a machine with no tracker configured this command does nothing useful: the helper says
+so in one line and exits without posting, and that line is the whole result to report.
 
 If `az` is not logged in, say so and stop rather than retrying. A 401 that persists after
 a fresh `az login` usually needs `az logout` first, because a cached DevOps token gets
