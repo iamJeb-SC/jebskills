@@ -1,3 +1,33 @@
+"""PreToolUse hook on Bash. Checks the text of a git commit or a pull request before the
+command runs.
+
+The message is read out of the command the way the shell would hand it over: the -m values,
+a here-document, a file named with -F, a $(cat file), and for az repos pr the title, the
+description and the merge commit message. Every repository gets the general rules: no
+co-author or generated-with line, nothing the tone lint blocks, and one paragraph to a
+line. A pull request command is also refused a reviewer, a vote and a policy override,
+which are Jon's.
+
+A stricter set applies only to the repositories the site names: a 72 character subject
+that starts with an imperative verb and carries the work item token once at the start, a
+short body, a pull request description of a sentence or two, and a pull request that
+targets master and is not stacked on another branch. A repository is strict when the
+folder is one of commit_text.strict_clones or sits under one, when its origin ends in
+/_git/ and the folder name of one of those clones, or when a pull request command names
+it with --repository, by that folder name or by one of commit_text.strict_repo_ids. The
+ids are listed in the same order as the clones, so a command that names an id is checked
+against the clone in the same place. A machine with no site file names none, and only the
+general rules run there.
+
+A site file that is there and damaged must not stop a commit. The general rules still run,
+no repository is strict, and one line on stderr says so. The same holds when siteconfig
+cannot be imported at all. The tone lint is looked for in the scripts folder siteconfig
+names, and without it a short list of patterns kept here stands in.
+
+Started with --commit-msg-file and a path it checks a message file instead of a command,
+which is how a commit-msg hook calls it.
+"""
+
 import json
 import os
 import re
@@ -5,15 +35,25 @@ import shlex
 import subprocess
 import sys
 import time
+from pathlib import Path
 
-TONE_DIR = "C:/Users/jon.eberly/.claude/scripts"
-CORNERSTONE_CLONE = "C:/Git/Cornerstone"
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+
+# A check that dies stops every commit on the machine, so nothing about the site is allowed
+# to raise here. strict_site says once what went wrong.
+try:
+    import siteconfig  # noqa: E402
+    _SITE_PROBLEM = None
+except Exception as _exc:  # noqa: BLE001
+    siteconfig = None
+    _SITE_PROBLEM = "siteconfig.py could not be imported: %s" % (_exc,)
+
 HEREDOC = re.compile(r"(<<-?\s*(['\"]?)([\w.-]+)\2)([^\n]*)\n(.*?)\n[ \t]*\3[ \t]*(?=\n|$)", re.S)
 CAT_HEREDOC = re.compile(r"\$\(\s*cat\s+(__HEREDOC_\d+__)\s*\)")
 CAT_FILE = re.compile(r"\$\(\s*(?:cat\s+|<\s*)(?:'([^']*)'|\"([^\"]*)\"|([^\s)'\"]+))\s*\)")
 PLACEHOLDER = "__HEREDOC_%d__"
 FILE_PLACEHOLDER = "__CATFILE_%d__"
-CORNERSTONE_REPO_ID = "ef7aac80-7756-44ae-8350-f70a669e3409"
 AB = re.compile(r"AB#\d+")
 AB_START = re.compile(r"^AB#\d+:? (?=\S)")
 TASK = re.compile(r"\btask\s*#?\s*\d{4,6}\b", re.I)
@@ -42,11 +82,63 @@ REVIEWER_FLAGS = ("--reviewers", "--optional-reviewers", "--required-reviewers")
 SHELLS = {"bash", "sh", "zsh", "dash", "bash.exe", "sh.exe"}
 INLINE = "write the title and description inline so they can be checked"
 
+_SITE_WARNED = False
+
+
+def _site_note(why):
+    """Say once on stderr that the site could not be read, so no repository is strict."""
+    global _SITE_WARNED
+    if not _SITE_WARNED:
+        _SITE_WARNED = True
+        print("Note: the site file could not be read, so no repository got the stricter rules and only the general rules ran: %s"
+              % " ".join(str(why).split()), file=sys.stderr)
+
+
+def strict_site():
+    """The clones and the repository ids the stricter rules apply to, as (clones, ids).
+
+    Both are empty with no site file, which is the hobby install. A site file that is there
+    and damaged gives none either, with one line on stderr, because the general rules must
+    still run and a commit must not be refused for a file that has nothing to do with it.
+    The ids come back in lower case, which is how they are compared.
+    """
+    if siteconfig is None:
+        _site_note(_SITE_PROBLEM)
+        return (), ()
+    try:
+        clones = siteconfig.get("commit_text.strict_clones", [])
+        ids = siteconfig.get("commit_text.strict_repo_ids", [])
+    except Exception as exc:  # noqa: BLE001
+        _site_note(exc)
+        return (), ()
+    for key, value in (("strict_clones", clones), ("strict_repo_ids", ids)):
+        if value is not None and not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
+            _site_note("commit_text.%s must be a list of strings" % key)
+            return (), ()
+    return (tuple(c.strip() for c in clones or [] if c.strip()),
+            tuple(i.strip().lower() for i in ids or [] if i.strip()))
+
+
+def clone_name(clone):
+    """The folder name of a strict clone, which is the name its repository goes by."""
+    return os.path.basename(clone.replace("\\", "/").rstrip("/"))
+
+
+def tone_dir():
+    """The scripts folder the tone lint is installed in, or None when nobody can say."""
+    try:
+        return str(siteconfig.scripts_dir())
+    except Exception:  # noqa: BLE001
+        return None
+
 
 def tone(text):
     text = FILE_NAMES.sub("the project file", text)
     try:
-        sys.path.insert(0, TONE_DIR)
+        folder = tone_dir()
+        if folder is None:
+            raise ImportError("the scripts folder is not known")
+        sys.path.insert(0, folder)
         from ai_tone import scan, BLOCK
         findings = scan(text, mode="prose")
         return [f"{label} at line {ln}: {excerpt}" for sev, ln, label, excerpt in findings if sev == BLOCK]
@@ -361,16 +453,33 @@ def git(cwd, *args):
     return done.stdout.strip() if done.returncode == 0 else None
 
 
-def is_cornerstone(cwd):
+def strict_clone(cwd):
+    """The strict clone a folder belongs to, as the site names it, or None.
+
+    The folder is one of the clones or sits under one, or its origin ends in /_git/ and a
+    clone's folder name. With no clone named nothing can match, so git is not asked.
+    """
+    clones, _ = strict_site()
+    if not clones:
+        return None
     norm = os.path.normcase(os.path.abspath(cwd)).replace("\\", "/")
-    base = os.path.normcase(CORNERSTONE_CLONE).replace("\\", "/")
-    if norm == base or norm.startswith(base + "/"):
-        return True
+    for clone in clones:
+        base = os.path.normcase(clone).replace("\\", "/").rstrip("/")
+        if norm == base or norm.startswith(base + "/"):
+            return clone
     try:
         url = git(cwd, "config", "--get", "remote.origin.url") or ""
     except (OSError, subprocess.SubprocessError):
-        return False
-    return bool(re.search(r"/_git/cornerstone/?$", url, re.I))
+        return None
+    for clone in clones:
+        name = clone_name(clone)
+        if name and re.search(r"/_git/%s/?$" % re.escape(name), url, re.I):
+            return clone
+    return None
+
+
+def is_strict(cwd):
+    return strict_clone(cwd) is not None
 
 
 def short(branch):
@@ -401,12 +510,34 @@ def stacked_on(gitdir, source):
     return [h for h in holders if h in others and git(gitdir, "merge-base", "--is-ancestor", src, h) is None], ""
 
 
+def named_strict(opts):
+    """Whether --repository names a strict repository, and the clone that goes with it.
+
+    The repository is named by one of the site's ids or by a strict clone's folder name.
+    An id goes with the clone in the same place in the site's list, or with the first
+    clone when the list is shorter. The clone is None when the site names ids and no clone.
+    """
+    clones, ids = strict_site()
+    repo = (opt(opts, "--repository", "-r") or [""])[0]
+    if repo.lower() in ids:
+        place = ids.index(repo.lower())
+        return True, (clones[place] if place < len(clones) else (clones[0] if clones else None))
+    for clone in clones:
+        name = clone_name(clone)
+        if name and re.search(r"(?:^|/)%s/?$" % re.escape(name), repo, re.I):
+            return True, clone
+    return False, None
+
+
 def branch_reasons(opts, cwd):
     out, warns = [], []
-    gitdir = cwd if is_cornerstone(cwd) else CORNERSTONE_CLONE
+    here = strict_clone(cwd)
+    clone = here or named_strict(opts)[1] or (strict_site()[0] or (None,))[0]
+    gitdir = cwd if here or clone is None else clone
     target = short((opt(opts, "--target-branch", "-t") or ["master"])[0])
     if target != "master":
-        out.append(f"the target branch is {target}; every Cornerstone pull request targets master")
+        whose = f"every {clone_name(clone)} pull request" if clone else "every pull request to this repository"
+        out.append(f"the target branch is {target}; {whose} targets master")
     source = short((opt(opts, "--source-branch", "-s") or [git(gitdir, "rev-parse", "--abbrev-ref", "HEAD") or ""])[0])
     if not source or source == "HEAD":
         return out, ["could not tell the source branch, so the stacking check was skipped"]
@@ -445,15 +576,10 @@ def mechanics_reasons(sub, positional, opts, cwd, strict):
         return out, [f"git was not available for the branch checks ({type(err).__name__}), so they were skipped"]
 
 
-def names_cornerstone(opts):
-    repo = (opt(opts, "--repository", "-r") or [""])[0]
-    return repo.lower() == CORNERSTONE_REPO_ID or bool(re.search(r"(?:^|/)Cornerstone/?$", repo, re.I))
-
-
 def check_az(args, bodies, files, cwd):
     positional, opts = parse_az(args)
     sub = positional[0] if positional else ""
-    strict = names_cornerstone(opts) or is_cornerstone(cwd)
+    strict = named_strict(opts)[0] or is_strict(cwd)
     out, warns = mechanics_reasons(sub, positional, opts, cwd, strict)
     if sub not in ("create", "update"):
         return out, warns
@@ -486,7 +612,7 @@ def check_text(command, cwd, bodies, files, depth):
         if name in ("git", "git.exe"):
             sub, rest, here = git_subcommand(seg[1:], cwd)
             if sub == "commit":
-                reasons += check_commit(rest, bodies, files, here, is_cornerstone(here))
+                reasons += check_commit(rest, bodies, files, here, is_strict(here))
         elif seg[:3] == ["az", "repos", "pr"]:
             found, soft = check_az(seg[3:], bodies, files, cwd)
             reasons += found
@@ -514,7 +640,7 @@ def report(reasons, warns):
 
 def main(argv):
     if len(argv) == 2 and argv[0] == "--commit-msg-file":
-        reasons = commit_reasons(clean_message_file(argv[1]), is_cornerstone(os.getcwd()), file_mode=True)
+        reasons = commit_reasons(clean_message_file(argv[1]), is_strict(os.getcwd()), file_mode=True)
         report(reasons, [])
         return 1 if reasons else 0
     try:

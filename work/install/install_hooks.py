@@ -84,7 +84,8 @@ MODULES = ("siteconfig.py", "action_class.py", "run_record.py", "policy.py", "re
            "preprod_store.py")
 HOOK_PACKAGE_FILES = ("__init__.py", "gate_production.py", "gate_prompt.py",
                       "gate_stop.py", "sweep_session.py", "usage_state.py",
-                      "usage_guard.py", "notify_finished.py", "show_toast.ps1")
+                      "usage_guard.py", "notify_finished.py", "show_toast.ps1",
+                      "gate_commit_pr_text.py")
 
 # The SessionEnd entry is added alongside the journal's own session_end.py rather
 # than in place of it. _find_entry matches on the script filename, so an event that
@@ -142,8 +143,10 @@ def python_command():
     return Path(sys.executable).as_posix()
 
 
-def hook_command(script):
-    return '"%s" -X utf8 "%s"' % (python_command(), installed_hooks() / script)
+def hook_command(script, folder=None):
+    """The command a settings entry runs a script with, from the installed hooks folder
+    unless another folder is named."""
+    return '"%s" -X utf8 "%s"' % (python_command(), (folder or installed_hooks()) / script)
 
 
 def entry(matcher, script):
