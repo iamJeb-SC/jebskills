@@ -4,7 +4,7 @@ Nothing else anywhere stores a prior work item state. Reconcile selects state at
 time with no history, the board feed is a stateless overwrite, and the journal's own
 state file holds counts rather than per item state. So the close screen's Active -> UAT
 column and the open screen's new and changed markers have exactly one source, which is
-this file: _Runs/.state/seen.json, holding item to last seen state and thread to last
+this file: seen.json in the active concern's folder, holding item to last seen state and thread to last
 screen time. It is the only derived thing the desk writes to disk.
 
 The shape is {"items": {"94391": "Active"}, "screens": {"94266": "2026-09-08T17:02:00"}},
@@ -14,12 +14,13 @@ hands over. The two are not interchangeable and passing one where the other belo
 refused rather than answered, because a nested state read as a flat one would report a
 work item called items whose state was a dict.
 
-REPO is a module level path so a test can rebind it, the way threads.REPO is rebound:
-state_path reads the bare name at call time rather than closing over a value taken at
-import time, so rebinding seen.REPO redirects the one path this module computes.
+state_path asks the thread store for the active concern's folder at call time, so
+the cut point is per concern and a desk that has not called threads.use gets the same
+loud refusal the thread store gives.
 
-load is the one function here that does not raise, and that is deliberate. A cut point
-that is missing, torn, undecodable or simply not this shape degrades to the empty shape,
+load is the one function here that does not raise over a bad file, and that is deliberate.
+It does raise before a concern is active, because it needs the concern's folder to find the
+file at all. A cut point that is missing, torn, undecodable or simply not this shape degrades to the empty shape,
 which reads as every item being new. That is wrong in a way a person can see and correct
 in one screen, where raising would stop the morning open over a file whose entire job is
 to decorate it. Every other path is loud: save refuses anything json would not give back
@@ -51,14 +52,6 @@ import json
 
 import threads
 
-# None rather than a value, because taking threads.repo_root() at import time is a
-# snapshot: rebinding threads.REPO afterwards moved thread_path and left state_path
-# pointing at the live worktree, so a test that rebound only the thread store's root
-# would have written seen.json into the real _Runs. The sentinel keeps both halves. A
-# test that rebinds seen.REPO directly still wins, and otherwise the checkout has exactly
-# one definition, read at call time from the module that owns it.
-REPO = None
-
 MAPS = ("items", "screens")
 
 # The before value for an item that has never been screened. Lowercase on purpose, so it
@@ -72,10 +65,8 @@ DEPARTED = "Closed or removed"
 
 
 def state_path():
-    """The cut point's file, under seen.REPO if one is set and the thread store's root
-    otherwise, resolved at call time so rebinding either name moves this file too."""
-    root = REPO if REPO is not None else threads.repo_root()
-    return root / "_Runs" / ".state" / "seen.json"
+    """The cut point's file in the active concern's folder, resolved at call time."""
+    return threads.root() / "seen.json"
 
 
 def _empty():

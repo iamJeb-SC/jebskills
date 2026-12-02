@@ -1,8 +1,8 @@
 r"""Link Jon's skills directory at the desk, so /desk resolves to this repository.
 
-Mirrors _Tooling/work/install/install_hooks.py in style, and deliberately installs
-no hook. The desk's design cut the gate, so there is nothing to wire into
-settings.json and this script touches exactly one path.
+Mirrors _Tooling/work/install/install_hooks.py in style, and touches exactly one path.
+The desk needs no hook: a station talks to it by session message, so this script
+writes no settings.json entry and touches nothing but the one link.
 
 The link is a junction rather than a true symbolic link, which is what the /work
 skill's own link already is: measured 2026-09-10, Get-Item reports LinkType
@@ -30,6 +30,10 @@ from pathlib import Path
 
 SOURCE = Path(r"C:\Git\PowerBI\_Tooling\desk")
 LINK = Path(r"C:\Users\jon.eberly\.claude\skills\desk")
+# The /desk-board command is a second skill in its own folder beside the desk, so it lands
+# with the board on a merge, and it is linked the same way.
+BOARD_SOURCE = SOURCE / "desk-board"
+BOARD_LINK = Path(r"C:\Users\jon.eberly\.claude\skills\desk-board")
 
 
 def link_target(path):
@@ -104,10 +108,10 @@ def install(source=SOURCE, link=LINK):
 
 
 def main():
-    what = install()
-    print("%s (%s)" % (LINK, what))
-    print("points at %s" % link_target(LINK))
-    print("no hook installed, by design")
+    for source, link in ((SOURCE, LINK), (BOARD_SOURCE, BOARD_LINK)):
+        what = install(source, link)
+        print("%s (%s)" % (link, what))
+        print("points at %s" % link_target(link))
 
 
 if __name__ == "__main__":

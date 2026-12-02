@@ -1,11 +1,18 @@
-r"""The thread and day file store the desk foreman skill reads and writes.
+r"""The thread store the desk foreman skill reads and writes.
 
 A thread is one long-running concern, keyed by a work item number or a slug for
 something that has not been given one yet, e.g. AB#94266 or scone-alerting. Its file
-lives at _Runs/threads/<key>.md and carries four fixed headings in a fixed order:
-Rulings, Traps, Waiting on me and Blocked on a person. A day file is the other axis, one
-per calendar day at _Runs/<YYYY>/<MM>/<YYYY-MM-DD>.md, holding the screens the foreman
-opened that day in the order it opened them.
+lives at <desk root>/threads/<key>.md and carries four fixed headings in a fixed order:
+Rulings, Traps, Waiting on me and Blocked on a person. Beside the threads folder sits
+status.md, the running log of screens the desk printed for that concern.
+
+State lives outside any checkout, in DESK_ROOT (C:/Git/desk unless the DESK_ROOT
+environment variable says otherwise), one folder per concern. A concern is one desk's
+worth of state, and each holds a concern.json naming the repository its stations run in.
+Several desks can run at once because each one calls use(concern) for its own folder
+and no two share a file. There is no default concern: root() raises until use or
+open_concern has been called, so a desk that forgot to pick one fails loudly instead of
+writing into somebody else's folder.
 
 Waiting on me and Blocked on a person are two queues and not one, which is why the
 fourth heading exists rather than everything unfinished sharing the third. A ruling the
@@ -30,13 +37,10 @@ every thread the desk has ever opened. There is no reopen: a thread is closed on
 the line is one a person can delete by hand if it was closed by mistake, which is the
 honest tool for a mistake that should be rare rather than a second state machine.
 
-REPO is a module level path so a test can monkeypatch it the way run_record.py's
-callers monkeypatch RECORD_DIR: every function below reads the bare name at call time
-rather than closing over a value taken at import time, so rebinding threads.REPO
-redirects every path this module computes without needing a second knob anywhere.
-There is no repository-relative fallback baked in beyond that; REPO defaults to three
-levels above this file (desk -> _Tooling -> repo root), which is the same relationship
-_Tooling/work has to the checkout it serves.
+DESK_ROOT is a module level path so a test can monkeypatch it: every function below
+reads the bare name at call time rather than closing over a value taken at import time,
+so rebinding threads.DESK_ROOT and calling open_concern redirects every path this module
+computes.
 
 Mirrors _Tooling/work/tests in its import shape: there is no __init__.py at the package
 root, so pytest inserts this directory onto sys.path and `import threads` resolves
@@ -83,8 +87,10 @@ what the filesystem does exactly rather than approximately.
 import contextlib
 import datetime as dt
 import io
+import json
 import os
 import re
+import sys
 import tempfile
 import time
 import warnings
@@ -99,21 +105,10 @@ NEAR = 3
 def find_repo_root(start=None):
     """The checkout this package sits in, found by the .git marker close above it.
 
-    Counting a fixed three parents was the old behaviour and it is right only at the one
-    depth. This repository puts the package at <repo>/_Tooling/desk; the standalone
-    mirror puts it at <repo>/desk, and there the count reaches past the root entirely.
-    A path still comes back either way, just the wrong one, and the module then creates
-    _Runs inside it without complaining.
-
-    An unbounded upward search is not the answer either, and this was measured: from
-    _Tooling/scratch/x/y/desk the first .git found is this checkout's, so a stray copy
-    resolves to the real root and writes into the tracked thread store. The count wrote
-    junk nobody reads; an unbounded search writes into live data.
-
-    So the search is bounded to the layouts that exist. A marker within NEAR levels is
-    the root. A marker only further up means the package is sitting somewhere inside a
-    checkout it does not belong to, which is the case that does damage, so it raises.
-    No marker anywhere means there is nothing to check against and the old count stands.
+    Kept for impact.py, which reads the SQL catalog out of the checkout the code itself
+    lives in. It plays no part in where desk state is stored. A marker within NEAR levels
+    is the root; one only further up means the package is sitting inside a checkout it
+    does not belong to, which raises; no marker anywhere falls back to three parents up.
     """
     here = Path(start).resolve() if start else Path(__file__).resolve()
     parents = list(here.parents)
@@ -124,12 +119,17 @@ def find_repo_root(start=None):
         if (parent / ".git").exists():
             raise RuntimeError(
                 "the desk is at %s, %d levels inside the checkout rooted at %s; move it "
-                "to <repo>/desk or <repo>/_Tooling/desk, or rebind threads.REPO before "
-                "use" % (here.parent, parents.index(parent), parent))
+                "to <repo>/desk or <repo>/_Tooling/desk before use"
+                % (here.parent, parents.index(parent), parent))
     return here.parent.parent.parent
 
 
-REPO = find_repo_root()
+# Resolved absolute at import, so a later chdir cannot move where the state lives.
+DESK_ROOT = Path(os.environ.get("DESK_ROOT") or r"C:\Git\desk").resolve()
+
+# A letter or digit first, so a name cannot start with a hyphen and read as a flag.
+_CONCERN = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+_ACTIVE = None
 
 RULINGS = "## Rulings"
 TRAPS = "## Traps"
@@ -177,7 +177,7 @@ _LOCK_PAUSE = 0.01
 # is a real writer ahead of you, so the question is only worth asking after that.
 _LOCK_STALE_AFTER = 50
 
-# Reserved on Windows with any extension, so _Runs/threads/con.md is the console rather
+# Reserved on Windows with any extension, so threads/con.md is the console rather
 # than a file: the write appears to succeed and the thread is simply never there.
 _RESERVED = frozenset(
     ["con", "prn", "aux", "nul"]
@@ -247,20 +247,208 @@ def _reads_back_as(label, lines, reader, expected):
     return list(lines)
 
 
-def repo_root():
-    return REPO
+def _check_concern(name):
+    if not isinstance(name, str) or not _CONCERN.fullmatch(name):
+        raise ValueError(
+            "a concern name is 1 to 32 lowercase letters, digits and hyphens, starting "
+            "on a letter or digit (got %r)" % (name,))
+    if name in _RESERVED:
+        raise ValueError(
+            "%r is a reserved device name on Windows, so a folder of that name cannot be "
+            "made; pick another concern name" % (name,))
+    return name
+
+
+def _active_marker():
+    """The file that carries the active concern across processes.
+
+    Each desk command is a fresh process, so a module variable alone is lost between
+    commands. The marker is keyed by the session id the harness sets, else the parent
+    process id it sets, else the word default.
+    """
+    who = (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CLAUDE_PID")
+           or "default")
+    who = re.sub(r"[^A-Za-z0-9._-]", "_", who)
+    return DESK_ROOT / ".active" / ("%s.txt" % who)
+
+
+def use(concern):
+    """Make one concern's folder the active root, and return it.
+
+    The folder and its concern.json have to exist already. A desk that names a concern
+    nobody opened gets told how to open it rather than a folder created behind its back.
+    """
+    global _ACTIVE
+    name = _check_concern(concern)
+    folder = DESK_ROOT / name
+    if not folder.is_dir() or not (folder / "concern.json").is_file():
+        raise RuntimeError(
+            "no concern %r under %s; call threads.open_concern(%r, repo) to create it"
+            % (name, DESK_ROOT, name))
+    _ACTIVE = folder.resolve()
+    write_text_atomic(_active_marker(), name + "\n")
+    return _ACTIVE
+
+
+def root():
+    """The active concern's folder, or a RuntimeError when none has been chosen.
+
+    With no concern chosen in this process it reads the marker use() left for this
+    session, validates the name and the folder, and adopts it.
+    """
+    global _ACTIVE
+    if _ACTIVE is None:
+        try:
+            name = _active_marker().read_text(encoding="utf-8").strip()
+            folder = DESK_ROOT / _check_concern(name)
+        except (OSError, ValueError):
+            raise RuntimeError("call threads.use(concern) first")
+        if not folder.is_dir() or not (folder / "concern.json").is_file():
+            raise RuntimeError("call threads.use(concern) first")
+        _ACTIVE = folder.resolve()
+    return _ACTIVE
+
+
+def _folder(concern=None):
+    """The folder a reader works in: the active concern's, or a named one read directly.
+
+    None is today's behaviour exactly, the active concern through root(). A named concern
+    resolves straight to its folder under DESK_ROOT and touches nothing else: it never calls
+    use, never assigns _ACTIVE and writes no marker, so a process with no session of its
+    own, such as the desk board, can read any concern without becoming its desk. A name
+    nobody opened raises the same way use does, rather than reading as an empty concern.
+    """
+    if concern is None:
+        return root()
+    name = _check_concern(concern)
+    folder = DESK_ROOT / name
+    if not folder.is_dir() or not (folder / "concern.json").is_file():
+        raise RuntimeError(
+            "no concern %r under %s; call threads.open_concern(%r, repo) to create it"
+            % (name, DESK_ROOT, name))
+    return folder.resolve()
+
+
+def open_concern(concern, repo):
+    """Create a concern's folder, its threads folder and its concern.json, then use it.
+
+    repo is the checkout the concern's stations run in and is stored as an absolute path.
+    An existing folder is refused so one desk cannot overwrite another's concern.
+    """
+    name = _check_concern(concern)
+    folder = DESK_ROOT / name
+    if folder.exists():
+        raise ValueError("concern %r already exists at %s" % (name, folder))
+    (folder / "threads").mkdir(parents=True)
+    if not Path(repo).is_absolute():
+        raise ValueError("repo must be an absolute path; %r would resolve against "
+                         "whatever directory the desk happens to be in" % (str(repo),))
+    meta = {"concern": name, "repo": str(Path(repo).resolve()),
+            "opened": dt.date.today().isoformat()}
+    write_text_atomic(folder / "concern.json", json.dumps(meta, indent=2) + "\n")
+    return use(name)
+
+
+def _meta(concern=None):
+    return json.loads(read_text_tolerant(_folder(concern) / "concern.json"))
+
+
+def concern(concern=None):
+    """The active concern's name, or the named concern's as its concern.json records it."""
+    return _meta(concern)["concern"]
+
+
+def concern_repo():
+    """The checkout the active concern's stations run in, which has to exist on disk."""
+    meta = _meta()
+    if not isinstance(meta.get("repo"), str) or not meta["repo"]:
+        raise RuntimeError("concern.json for %r has no repo key; add the checkout's "
+                           "absolute path as \"repo\"" % (meta.get("concern"),))
+    repo = Path(meta["repo"])
+    if not repo.is_absolute():
+        raise RuntimeError("concern.json for %r holds a relative repo %r; it has to be "
+                           "an absolute path" % (meta.get("concern"), meta["repo"]))
+    if not repo.exists():
+        raise RuntimeError("concern %r points at %s, which does not exist"
+                           % (concern(), repo))
+    return repo
+
+
+def _store():
+    """The work module that holds declarations, imported from the repo copy.
+
+    Declarations live in the gate's guarded marker store and not in concern.json, so a
+    run that can write a concern file cannot declare anything pre-production. The path
+    is put on sys.path the way store.py does it for run_record.
+    """
+    work = str(Path(__file__).resolve().parent.parent / "work")
+    if work not in sys.path:
+        sys.path.insert(0, work)
+    import preprod_store
+    return preprod_store
+
+
+def declare_preproduction(host, schema, until, note):
+    """Declare host.schema pre-production for the active concern; validation is the store's."""
+    return _store().declare(concern(), host, schema, until, note)
+
+
+def preproduction(concern=None):
+    """The active or named concern's declarations, expired ones kept and marked expired true."""
+    return _store().live(_meta(concern)["concern"])
+
+
+def retract_preproduction(host, schema):
+    """Remove one declaration; returns True when one was there to remove."""
+    return _store().retract(concern(), host, schema)
+
+
+def concerns():
+    """Every concern under DESK_ROOT, sorted; a folder counts when it has a concern.json."""
+    if not DESK_ROOT.is_dir():
+        return []
+    return sorted(p.name for p in DESK_ROOT.iterdir()
+                  if p.is_dir() and (p / "concern.json").is_file())
+
+
+def live_threads_for_repo(repo):
+    """The open threads of every concern whose repo is this one, each with its concern.
+
+    Reads each concern's folder directly and leaves the active concern alone, so two
+    desks on one checkout can see each other's open work without switching.
+    """
+    want = Path(repo).resolve()
+    found = []
+    for name in concerns():
+        folder = DESK_ROOT / name
+        try:
+            meta = json.loads(read_text_tolerant(folder / "concern.json"))
+            theirs = Path(meta["repo"]).resolve()
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if theirs != want:
+            continue
+        for thread in _list_threads_in(folder):
+            if thread["closed"] is None:
+                found.append(dict(thread, concern=name))
+    return found
 
 
 def thread_path(key):
     """The file for one thread key, which is one lowercased path segment and nothing else.
 
     Without this an innocent looking key walks straight out of the store: a key of
-    "../../escaped" wrote a thread two directories above _Runs/threads, where nothing
+    "../../escaped" wrote a thread two directories above the threads folder, where nothing
     would ever read it again. The key is also lowercased, because the only platform
     this runs on compares file names case insensitively, so a thread written as Scone
     and read as scone is one file whatever this module pretends, and read, write and
     adopt have to agree on which name that is.
     """
+    return _thread_path_in(root(), key)
+
+
+def _thread_path_in(concern_folder, key):
+    """thread_path against a given concern folder, with the same key checks."""
     if not isinstance(key, str) or not _KEY.fullmatch(key):
         raise ValueError(
             "a thread key must be one path segment of letters, digits, dots, dashes and "
@@ -271,30 +459,25 @@ def thread_path(key):
         raise ValueError(
             "%r is a reserved device name on Windows, so writing that thread would go to "
             "the device and the file would never appear" % (key,))
-    return REPO / "_Runs" / "threads" / ("%s.md" % lowered)
+    return concern_folder / "threads" / ("%s.md" % lowered)
 
 
-def prompt_folder(key):
+def prompt_folder(key, concern=None):
     """The folder holding one thread's dispatched prompts, beside its thread file.
 
     dispatch.save_prompt derives the same path from thread_path, so the two agree by
     construction rather than by both spelling the layout. Named here because adopt has
     to move it with the thread file and because the wave plan is rebuilt by reading it.
+    A named concern reads that concern's folder without making it active.
     """
-    return thread_path(key).with_suffix("")
+    if concern is None:
+        return thread_path(key).with_suffix("")
+    return _thread_path_in(_folder(concern), key).with_suffix("")
 
 
-def day_path(date):
-    """The day file for one calendar date, its parent directories already made.
-
-    Called for its path alone in places that never append through this module, so the
-    directory has to exist by the time the caller gets the path back rather than only
-    once something is written through append_screen.
-    """
-    path = REPO / "_Runs" / ("%04d" % date.year) / ("%02d" % date.month) / \
-        (date.isoformat() + ".md")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    return path
+def status_path():
+    """The concern's running log of screens, status.md beside the threads folder."""
+    return root() / "status.md"
 
 
 def write_text_atomic(path, text):
@@ -547,7 +730,7 @@ def locked(path):
     happens, naming the process that left the lock behind.
 
     What this guards is a reader racing a writer on Windows rather than a second writer:
-    _Runs has exactly one writer, the desk session itself, and the concurrent-append
+    A concern folder has one writing desk, the session that called use for it, and the concurrent-append
     failure above was reproduced with threads rather than observed in the wild.
     """
     lock = path.with_name(path.name + ".lock")
@@ -842,14 +1025,18 @@ def _parse_dated_items(body):
     return items
 
 
-def read_thread(key):
+def read_thread(key, concern=None):
     """Everything one thread holds, plus the closed date when it has been closed.
 
     closed is a date rather than a flag so a reader can say when the thread ended
     without opening the file, and None reads as open, which is what a thread is unless
-    it has been closed.
+    it has been closed. A named concern reads that concern's thread without making it
+    active.
     """
-    path = thread_path(key)
+    if concern is None:
+        path = thread_path(key)
+    else:
+        path = _thread_path_in(_folder(concern), key)
     text = read_text_tolerant(path, default="")
     if not text:
         return {"rulings": [], "traps": [], "waiting": [], "blocked": [], "closed": None}
@@ -983,14 +1170,14 @@ def _commit_entry(key, heading, lines):
         write_text_atomic(path, _render(sections))
 
 
-def append_screen(date, text):
-    """Append one screen's text to a day file, writing the dated heading first."""
-    path = day_path(date)
-    block = "```\n%s\n```\n" % text
+def append_status(text, when=None):
+    """Append one block to status.md under a heading carrying its ISO datetime."""
+    stamp = (when or dt.datetime.now()).replace(microsecond=0).isoformat()
+    path = status_path()
     with locked(path):
-        current = read_text_tolerant(path, default="") or (
-            "## %s\n" % date.isoformat())
-        updated = current.rstrip("\n") + "\n\n" + block
+        current = read_text_tolerant(path, default="")
+        block = "## %s\n\n%s\n" % (stamp, text.rstrip("\n"))
+        updated = (current.rstrip("\n") + "\n\n" + block) if current else block
         write_text_atomic(path, updated)
 
 
@@ -1038,8 +1225,11 @@ def close_thread(key):
         return closed
 
 
-def list_threads():
+def list_threads(concern=None):
     """Every thread in the store, with the date it opened and the date it closed.
+
+    concern=None lists the active concern; a name lists that concern's folder directly
+    without making it active and without writing anything.
 
     This is how a screen enumerates. Nothing else knows what threads exist: a run
     record is per work item and dies with the run, and the prompt folders only cover
@@ -1055,7 +1245,11 @@ def list_threads():
     thread is opened. A file whose name is not a legal thread key is not one of ours and
     is skipped, since read_thread could not address it under that name anyway.
     """
-    folder = REPO / "_Runs" / "threads"
+    return _list_threads_in(_folder(concern))
+
+
+def _list_threads_in(concern_folder):
+    folder = concern_folder / "threads"
     if not folder.is_dir():
         return []
     found = []
@@ -1066,6 +1260,28 @@ def list_threads():
         status = _parse_status(_parse_sections(read_text_tolerant(path, default=""))[None])
         found.append({"key": key, "opened": status["opened"], "closed": status["closed"]})
     return found
+
+
+def bind_key(key):
+    """Bind a thread key to the active concern in the gate's state folder.
+
+    The dispatching desk is the process that means to write the binding, so the opt-in
+    variable is set for the duration of the call and put back as it was found.
+    """
+    work = str(Path(__file__).resolve().parent.parent / "work")
+    if work not in sys.path:
+        sys.path.insert(0, work)
+    import run_record
+    name = "WORK_STATE_REAL"
+    before = os.environ.get(name)
+    os.environ[name] = "1"
+    try:
+        return run_record.bind_concern(key, concern())
+    finally:
+        if before is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = before
 
 
 def adopt(slug, item):
@@ -1106,3 +1322,4 @@ def adopt(slug, item):
             _remove(str(item_path))
             raise
     slug_path.unlink()
+    bind_key(item)

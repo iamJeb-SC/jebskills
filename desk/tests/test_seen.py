@@ -8,6 +8,14 @@ import seen
 import threads
 
 
+def _desk(tmp_path, monkeypatch):
+    """A throwaway desk root with one open concern, active for the length of the test."""
+    monkeypatch.setattr(threads, "DESK_ROOT", tmp_path / "desk")
+    monkeypatch.setattr(threads, "_ACTIVE", None)
+    return threads.open_concern("testing", tmp_path)
+
+
+
 def test_transitions_reports_before_and_after():
     prev = {"items": {"94391": "Active", "94266": "New"}}
     cur = {"94391": "UAT", "94266": "New"}
@@ -32,7 +40,7 @@ def test_marker_distinguishes_changed_from_unchanged():
 
 
 def test_roundtrip_survives_a_missing_file(tmp_path, monkeypatch):
-    monkeypatch.setattr(seen, "REPO", tmp_path)
+    _desk(tmp_path, monkeypatch)
     assert seen.load() == {"items": {}, "screens": {}}
     seen.save({"items": {"1": "Active"}, "screens": {}})
     assert seen.load()["items"]["1"] == "Active"
@@ -53,7 +61,7 @@ def test_nothing_changed_is_an_empty_list():
 
 def test_load_degrades_to_the_empty_shape_on_invalid_json(tmp_path, monkeypatch):
     """A corrupt cut point reads as everything new rather than stopping the open."""
-    monkeypatch.setattr(seen, "REPO", tmp_path)
+    _desk(tmp_path, monkeypatch)
     path = seen.state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with io.open(path, "w", encoding="utf-8", newline="\n") as fh:
@@ -62,7 +70,7 @@ def test_load_degrades_to_the_empty_shape_on_invalid_json(tmp_path, monkeypatch)
 
 
 def test_load_degrades_on_undecodable_bytes(tmp_path, monkeypatch):
-    monkeypatch.setattr(seen, "REPO", tmp_path)
+    _desk(tmp_path, monkeypatch)
     path = seen.state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b'{"items": {"1": "\xff\xfe"}, "screens": {}}')
@@ -71,7 +79,7 @@ def test_load_degrades_on_undecodable_bytes(tmp_path, monkeypatch):
 
 def test_load_degrades_on_valid_json_of_the_wrong_shape(tmp_path, monkeypatch):
     """Valid JSON that is not this shape is as unusable as a torn file, and degrades."""
-    monkeypatch.setattr(seen, "REPO", tmp_path)
+    _desk(tmp_path, monkeypatch)
     path = seen.state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     wrong = [
@@ -93,7 +101,7 @@ def test_load_degrades_on_valid_json_of_the_wrong_shape(tmp_path, monkeypatch):
 
 def test_load_returns_a_fresh_object_every_call(tmp_path, monkeypatch):
     """Mutating what load handed back must not change the file or the next load."""
-    monkeypatch.setattr(seen, "REPO", tmp_path)
+    _desk(tmp_path, monkeypatch)
     seen.save({"items": {"1": "Active"}, "screens": {"1": "2026-09-08T17:02:00"}})
     first = seen.load()
     first["items"]["1"] = "Closed"
@@ -107,7 +115,7 @@ def test_load_returns_a_fresh_object_every_call(tmp_path, monkeypatch):
 
 def test_save_does_not_keep_the_callers_object(tmp_path, monkeypatch):
     """What was saved is what was passed at the time, not what the caller did next."""
-    monkeypatch.setattr(seen, "REPO", tmp_path)
+    _desk(tmp_path, monkeypatch)
     state = {"items": {"1": "Active"}, "screens": {}}
     seen.save(state)
     state["items"]["1"] = "Closed"
@@ -196,7 +204,7 @@ def test_transitions_refuses_a_state_that_is_not_a_string():
 
 def test_save_refuses_what_would_not_read_back(tmp_path, monkeypatch):
     """Anything json would rewrite on the way through is refused, not quietly changed."""
-    monkeypatch.setattr(seen, "REPO", tmp_path)
+    _desk(tmp_path, monkeypatch)
     bad = [
         None,
         "state",
@@ -217,7 +225,7 @@ def test_save_refuses_what_would_not_read_back(tmp_path, monkeypatch):
 
 
 def test_a_refused_save_leaves_the_last_good_file_intact(tmp_path, monkeypatch):
-    monkeypatch.setattr(seen, "REPO", tmp_path)
+    _desk(tmp_path, monkeypatch)
     seen.save({"items": {"1": "Active"}, "screens": {}})
     with pytest.raises(ValueError):
         seen.save({"items": {94391: "Active"}, "screens": {}})
@@ -225,7 +233,7 @@ def test_a_refused_save_leaves_the_last_good_file_intact(tmp_path, monkeypatch):
 
 
 def test_saved_file_is_utf8_with_lf_and_no_byte_order_mark(tmp_path, monkeypatch):
-    monkeypatch.setattr(seen, "REPO", tmp_path)
+    _desk(tmp_path, monkeypatch)
     seen.save({"items": {"1": "Prêt à facturer"}, "screens": {}})
     raw = seen.state_path().read_bytes()
     assert raw[:3] != b"\xef\xbb\xbf"
@@ -235,16 +243,23 @@ def test_saved_file_is_utf8_with_lf_and_no_byte_order_mark(tmp_path, monkeypatch
     assert seen.load()["items"]["1"] == "Prêt à facturer"
 
 
-def test_the_state_file_sits_under_the_runs_state_directory(tmp_path, monkeypatch):
-    monkeypatch.setattr(seen, "REPO", tmp_path)
-    assert seen.state_path() == tmp_path / "_Runs" / ".state" / "seen.json"
+def test_the_state_file_sits_in_the_active_concern_folder(tmp_path, monkeypatch):
+    root = _desk(tmp_path, monkeypatch)
+    assert seen.state_path() == root / "seen.json"
     seen.save({"items": {}, "screens": {}})
     assert seen.state_path().exists()
 
 
+def test_state_path_before_use_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr(threads, "DESK_ROOT", tmp_path / "desk")
+    monkeypatch.setattr(threads, "_ACTIVE", None)
+    with pytest.raises(RuntimeError):
+        seen.state_path()
+
+
 def test_an_unencodable_value_does_not_destroy_the_last_good_file(tmp_path, monkeypatch):
     """The reviewer's reproduction: this used to raise and leave seen.json at zero bytes."""
-    monkeypatch.setattr(seen, "REPO", tmp_path)
+    _desk(tmp_path, monkeypatch)
     seen.save({"items": {"1": "Active"}, "screens": {}})
     before = seen.state_path().read_bytes()
     assert before
@@ -257,7 +272,7 @@ def test_an_unencodable_value_does_not_destroy_the_last_good_file(tmp_path, monk
 def test_a_write_that_fails_part_way_through_leaves_the_file_byte_identical(
         tmp_path, monkeypatch):
     """A full disk at the moment of the replace loses neither the old file nor the temp."""
-    monkeypatch.setattr(seen, "REPO", tmp_path)
+    _desk(tmp_path, monkeypatch)
     seen.save({"items": {"1": "Active"}, "screens": {}})
     path = seen.state_path()
     before = path.read_bytes()
@@ -270,36 +285,32 @@ def test_a_write_that_fails_part_way_through_leaves_the_file_byte_identical(
         seen.save({"items": {"1": "UAT"}, "screens": {}})
     monkeypatch.undo()
     assert path.read_bytes() == before
-    assert sorted(child.name for child in path.parent.iterdir()) == ["seen.json"]
+    assert sorted(child.name for child in path.parent.iterdir()
+                  if child.name not in ("concern.json", "threads")) == ["seen.json"]
 
 
-def test_state_path_follows_the_thread_store_when_only_its_root_is_rebound(
-        tmp_path, monkeypatch):
-    """A Task 5 test that rebinds only threads.REPO must not write into the real _Runs."""
-    monkeypatch.setattr(threads, "REPO", tmp_path)
-    assert seen.state_path() == tmp_path / "_Runs" / ".state" / "seen.json"
+def test_two_concerns_keep_separate_cut_points(tmp_path, monkeypatch):
+    _desk(tmp_path, monkeypatch)
     seen.save({"items": {"1": "Active"}, "screens": {}})
+    threads.open_concern("other", tmp_path)
+    assert seen.load() == {"items": {}, "screens": {}}
+    threads.use("testing")
     assert seen.load()["items"]["1"] == "Active"
 
 
-def test_a_directly_rebound_seen_repo_still_wins(tmp_path, monkeypatch):
-    monkeypatch.setattr(threads, "REPO", tmp_path / "thread-store")
-    monkeypatch.setattr(seen, "REPO", tmp_path)
-    assert seen.state_path() == tmp_path / "_Runs" / ".state" / "seen.json"
-
-
 def test_a_written_state_leaves_no_temp_file_behind(tmp_path, monkeypatch):
-    monkeypatch.setattr(seen, "REPO", tmp_path)
+    _desk(tmp_path, monkeypatch)
     for state in ({"items": {"1": "Active"}, "screens": {}},
                   {"items": {"1": "UAT"}, "screens": {}}):
         seen.save(state)
     path = seen.state_path()
-    assert sorted(child.name for child in path.parent.iterdir()) == ["seen.json"]
+    assert sorted(child.name for child in path.parent.iterdir()
+                  if child.name not in ("concern.json", "threads")) == ["seen.json"]
 
 
 def test_an_unencodable_value_creates_no_file_at_all(tmp_path, monkeypatch):
     """Refused before the temp file exists, so nothing is created and deleted for it."""
-    monkeypatch.setattr(seen, "REPO", tmp_path)
+    _desk(tmp_path, monkeypatch)
     with pytest.raises(ValueError):
         seen.save({"items": {"1": "Act\ud800ive"}, "screens": {}})
-    assert not (tmp_path / "_Runs" / ".state").exists()
+    assert not seen.state_path().exists()

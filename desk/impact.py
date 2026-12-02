@@ -411,13 +411,39 @@ def _reason(count, dark, target):
     return measured
 
 
+def _names_from_csv(csv_path):
+    """Report facing object names in the CSV's own row order, or [] when it is unreadable.
+
+    Rows with an empty Object are skipped, so count can exceed len(names) and the caller
+    keeps count as the measure. The seed itself appears when it is report facing.
+    """
+    try:
+        with open(csv_path, "r", encoding="utf-8-sig", newline="") as fh:
+            return [(r.get("Object") or "").strip() for r in csv.DictReader(fh)
+                    if (r.get("IsReportFacing") or "").strip() == "1"
+                    and (r.get("Object") or "").strip()]
+    except (OSError, UnicodeDecodeError, csv.Error):
+        return []
+
+
+def _verdict(severity):
+    """none, readers or unmeasured, mapped from the severity without changing it."""
+    if severity == NONE:
+        return "none"
+    if severity == UNMEASURED:
+        return "unmeasured"
+    return "readers"
+
+
 def readers(object_name, target=DEFAULT_TARGET):
-    """{"count", "severity", "dark", "reason"} for one object on one target.
+    """{"count", "severity", "dark", "reason", "names", "verdict"} for one object on one target.
 
     severity is none, LOW, MEDIUM, MAJOR or unmeasured. A zero is only none when the
     dependency graph itself was empty; every other zero, and every failure to run the
     script at all, comes back unmeasured with reason naming what happened, so the change
-    table can never print a confident zero it did not measure.
+    table can never print a confident zero it did not measure. names lists the report
+    facing objects in the order the script wrote them, and verdict folds severity to
+    none, readers or unmeasured for the gate.
     """
     name = _clean_name(object_name)
     scratch = tempfile.mkdtemp(prefix="desk-impact-")
@@ -427,8 +453,11 @@ def readers(object_name, target=DEFAULT_TARGET):
             count, dark = _run_script(name, target, csv_path)
         except Unavailable as exc:
             return {"count": 0, "severity": UNMEASURED, "dark": True,
-                    "reason": str(exc)}
+                    "reason": str(exc), "names": [], "verdict": "unmeasured"}
+        names = _names_from_csv(csv_path) if count else []
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    return {"count": count, "severity": _severity(count, dark), "dark": dark,
-            "reason": _reason(count, dark, target)}
+    severity = _severity(count, dark)
+    return {"count": count, "severity": severity, "dark": dark,
+            "reason": _reason(count, dark, target), "names": names,
+            "verdict": _verdict(severity)}

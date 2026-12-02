@@ -16,50 +16,57 @@ def test_bar_saturates_rather_than_overflowing():
     assert screen.bar(0) == "----------"
 
 
-def test_empty_alerts_state_their_coverage():
-    out = screen.render_open({"alerts": [], "alert_scope": "cust schema only",
-                              "threads": [], "hands": [], "decisions": [],
-                              "outside": [], "today": [], "window": "1M"})
-    assert "cust schema only" in out
-    assert "no alerts" not in out.lower().replace("covered", "")
-
-
-def test_close_shows_before_and_after():
-    out = screen.render_close({"alerts": [], "alert_scope": "cust schema only",
-                               "threads": [], "hands": [], "decisions": [],
-                               "outside": [], "today": [], "window": "1M",
-                               "changes": [], "undocketed": [],
-                               "ado": [{"item": "94391", "title": "flag",
-                                        "before": "Active", "after": "UAT",
-                                        "why": "db half proven"}]})
-    assert "Active -> UAT" in out
-
-
-def _open_model(**over):
-    model = {"when": "2026-09-09 08:42", "window": "1M", "alert_scope": "cust schema only",
-             "alerts": [], "threads": [], "stuck": [], "hands": [], "decisions": [],
-             "outside": [], "today": []}
+def _model(**over):
+    model = {"concern": "scone", "when": "2026-10-19 08:42", "threads": [],
+             "returned": [], "stuck": [], "swept": [], "hands": [], "decisions": []}
     model.update(over)
     return model
 
 
-def _close_model(**over):
-    model = _open_model()
-    model.update({"changes": [], "ado": [], "undocketed": []})
+def _final(**over):
+    model = _model(changes=[])
     model.update(over)
     return model
 
 
 def test_every_section_prints_a_header_even_when_it_has_nothing():
-    out = screen.render_open(_open_model())
-    for title in ("OVERNIGHT", "THREADS", "LEAKS", "YOUR HANDS", "DECISIONS", "OUTSIDE",
-                  "TODAY"):
+    out = screen.render_status(_model())
+    for title in ("THREADS", "RETURNED", "STUCK", "SWEPT", "YOUR HANDS", "DECISIONS"):
         assert "-- %s " % title in out
+    assert "-- CHANGES " not in out
+
+
+def test_the_final_block_adds_the_changes_section():
+    out = screen.render_status(_final(changes=[
+        {"run": "94391", "object": "cust.PurchaseEvent", "where": "sdproddw",
+         "action": "+ isInternalTest column", "impact": "unmeasured, 0 readers"}]),
+        final=True)
+    assert "-- CHANGES " in out
+    assert "unmeasured, 0 readers" in out
+
+
+def test_the_header_names_the_concern_and_counts_threads_and_blocked_off_the_rows():
+    out = screen.render_status(_model(threads=[
+        {"item": "94266", "title": "latency bases", "age": 1},
+        {"item": "94368", "title": "RFM spec", "age": 2, "blocked": True},
+        {"item": "94262", "title": "retire copies", "age": 0},
+    ]))
+    head = out.splitlines()[0]
+    assert head.startswith("DESK STATUS scone")
+    assert "3 threads" in head
+    assert "1 blocked" in head
+
+
+def test_a_long_header_left_half_never_runs_into_the_right_half():
+    out = screen.render_status(_model(
+        when="2026-10-19 08:42, with a long note on the end so the halves meet"))
+    head = out.splitlines()[0]
+    assert "meet" + " " * screen.HEADER_GAP + "0 threads" in head
 
 
 def test_an_unreadable_record_does_not_take_the_hands_section_down():
     """store.hands returns a heterogeneous list and one row may carry only unreadable."""
-    out = screen.render_open(_open_model(hands=[
+    out = screen.render_status(_model(hands=[
         {"unreadable": "the record for AB#94316"},
         {"item": "94391", "where": "Desktop", "task": "verify internal/test = 1,207",
          "blocks": True, "age": "1d"},
@@ -68,28 +75,13 @@ def test_an_unreadable_record_does_not_take_the_hands_section_down():
     assert "verify internal/test = 1,207" in out
 
 
-def test_a_reconcile_failure_says_there_is_no_answer_rather_than_no_work():
-    """The one unavailable row alone means the feed did not answer at all."""
-    out = screen.render_open(_open_model(
-        threads=[{"unavailable": "az login expired"}]))
-    assert "az login expired" in out
+def test_a_section_holding_only_unreadable_notes_says_it_has_no_answer():
+    out = screen.render_status(_model(hands=[{"unreadable": "the record for AB#94316"}]))
     assert screen.NO_ANSWER in out
 
 
-def test_a_board_failure_leaves_the_real_rows_and_only_blanks_the_enrichment():
-    """The unavailable row sits alongside real rows, so the rows still print."""
-    out = screen.render_open(_open_model(threads=[
-        {"unavailable": "the board feed could not be read"},
-        {"item": "94266", "title": "latency bases", "age": 1, "out": "09:14 Mon",
-         "back": "--", "status": "running 23h"},
-    ]))
-    assert "the board feed could not be read" in out
-    assert "latency bases" in out
-    assert screen.NO_ANSWER not in out
-
-
-def test_all_four_marker_glyphs_render_on_one_screen():
-    out = screen.render_open(_open_model(threads=[
+def test_all_four_marker_glyphs_render_on_one_block():
+    out = screen.render_status(_model(threads=[
         {"marker": " ", "item": "94266", "title": "latency bases", "age": 1},
         {"marker": "!", "item": "94368", "title": "RFM spec", "age": 2},
         {"marker": "+", "item": "94262", "title": "retire copies", "age": 0},
@@ -101,7 +93,7 @@ def test_all_four_marker_glyphs_render_on_one_screen():
 
 def test_a_value_too_long_for_its_column_keeps_the_row_aligned():
     long_title = "a thread title far longer than the column it has to sit in"
-    out = screen.render_open(_open_model(threads=[
+    out = screen.render_status(_model(threads=[
         {"item": "94266", "title": long_title, "age": 1, "out": "09:14 Mon",
          "back": "--", "status": "running 23h"},
         {"item": "94368", "title": "RFM spec", "age": 2, "out": "09:16 Mon",
@@ -115,33 +107,11 @@ def test_a_value_too_long_for_its_column_keeps_the_row_aligned():
 
 
 def test_thread_age_runs_from_the_thread_opening_not_from_todays_dispatch():
-    out = screen.render_open(_open_model(threads=[
+    out = screen.render_status(_model(threads=[
         {"item": "94266", "title": "latency bases", "age": 5, "out": "09:14 Mon",
          "back": "--", "status": "running 2h"}]))
     assert "age 5d" in out
     assert "age 0d" not in out
-
-
-def test_close_carries_the_opens_sections_and_the_three_it_adds():
-    out = screen.render_close({
-        "when": "2026-09-09 17:30", "window": "1M", "alert_scope": "cust schema only",
-        "alerts": [], "threads": [], "stuck": [], "hands": [], "decisions": [],
-        "outside": [], "today": [], "changes": [], "ado": [], "undocketed": []})
-    for title in ("OVERNIGHT", "THREADS", "LEAKS", "YOUR HANDS", "DECISIONS", "OUTSIDE",
-                  "TODAY", "CHANGES", "ADO", "UNDOCKETED"):
-        assert "-- %s " % title in out
-
-
-def test_the_header_counts_threads_and_blocked_off_the_rows():
-    out = screen.render_open(_open_model(window="1M", threads=[
-        {"item": "94266", "title": "latency bases", "age": 1},
-        {"item": "94368", "title": "RFM spec", "age": 2, "blocked": True},
-        {"item": "94262", "title": "retire copies", "age": 0},
-    ]))
-    head = out.splitlines()[0]
-    assert "window 1M" in head
-    assert "3 threads" in head
-    assert "1 blocked" in head
 
 
 def test_rule_never_runs_past_its_width():
@@ -149,71 +119,73 @@ def test_rule_never_runs_past_its_width():
     assert len(line) == 74
 
 
-def test_a_crashed_run_reaches_the_screen_in_its_own_section():
+def test_a_returned_run_prints_its_landing_and_verdict():
+    out = screen.render_status(_model(returned=[
+        {"item": "94368", "landed": "10-19 22:10", "phase": "done", "verdict": "FAIL 1 ref"},
+        {"item": "94369", "landed": "10-19 22:40", "phase": "done"}]))
+    row = [line for line in out.splitlines() if "94368" in line][0]
+    assert "FAIL 1 ref" in row
+    other = [line for line in out.splitlines() if "94369" in line][0]
+    assert other.rstrip().endswith("no measurement")
+
+
+def test_a_crashed_run_reaches_the_block_in_its_own_section():
     """store.stuck is the only place an orphaned run exists, so it gets a section."""
-    out = screen.render_open(_open_model(stuck=[
+    out = screen.render_status(_model(stuck=[
         {"item": "94316", "phase": "orphaned", "verdict": None,
          "heartbeat": "2026-09-05T22:03:27", "why": "session died, nothing promotes it"},
         {"item": "94402", "phase": "build", "verdict": None,
          "heartbeat": "2026-09-09T07:10:02"},
         {"unreadable": "the record for AB#94411"},
     ]))
-    assert "-- LEAKS " in out
+    assert "-- STUCK " in out
     assert "94316" in out and "orphaned" in out
     assert "could not read the record for AB#94411" in out
     assert screen.NO_ANSWER not in out
 
 
-def test_an_empty_leaks_section_says_both_directories_were_listed():
-    out = screen.render_open(_open_model())
-    assert screen.EMPTY[screen.LEAKS] in out
+def test_an_empty_stuck_section_says_the_live_directory_was_listed():
+    out = screen.render_status(_model())
+    assert screen.EMPTY[screen.STUCK] in out
+
+
+def test_the_swept_lines_print_as_plain_sentences():
+    out = screen.render_status(_model(swept=[
+        "AB#94271: record cleared, its session is gone",
+        "sweep did not run: claude agents exited 1"]))
+    assert "AB#94271: record cleared, its session is gone" in out
+    assert "sweep did not run: claude agents exited 1" in out
 
 
 def test_a_value_exactly_as_wide_as_its_column_still_leaves_a_gap():
     """A cell that fills its width must not run into the column after it."""
     exact = "x" * screen.W_THREAD_TITLE
-    out = screen.render_open(_open_model(threads=[
+    out = screen.render_status(_model(threads=[
         {"item": "94266", "title": exact, "age": 1, "out": "09:14 Mon"}]))
     row = [line for line in out.splitlines() if line.strip().startswith("94266")][0]
     assert exact not in row
     assert " age 1d" in row
 
 
-def test_a_long_header_left_half_never_runs_into_the_right_half():
-    out = screen.render_open(_open_model(
-        when="2026-09-09 08:42, not on the large window so the brief count is cut"))
-    head = out.splitlines()[0]
-    assert "cut" + " " * screen.HEADER_GAP + "window 1M" in head
-
-
 def test_an_absent_key_never_reads_as_a_swept_and_clean_section():
     """A model half way through assembly must not print six all clears."""
-    model = _open_model()
+    model = _model()
     del model["hands"]
-    out = screen.render_open(model)
+    out = screen.render_status(model)
     assert screen.EMPTY[screen.HANDS] not in out
     assert screen.ABSENT % "hands" in out
 
 
-def test_an_absent_alerts_key_still_states_the_sweep_scope():
-    model = _open_model()
-    del model["alerts"]
-    out = screen.render_open(model)
-    assert "cust schema only" in out
-    assert screen.ABSENT % "alerts" in out
-
-
-def test_a_bare_string_row_in_any_section_does_not_take_the_screen_down():
-    out = screen.render_open(_open_model(
+def test_a_bare_string_row_in_any_section_does_not_take_the_block_down():
+    out = screen.render_status(_model(
         threads=["94266 latency bases, shape unknown"],
-        outside=["Tom, chasing the role assignments"],
-        today=["dispatch 94269 Salesforce ingest"]))
+        swept=["AB#94271: record cleared"]))
     assert "-- THREADS " in out
-    assert "dispatch 94269 Salesforce ingest" in out
+    assert "AB#94271: record cleared" in out
 
 
 def test_a_line_break_or_a_tab_in_a_value_cannot_split_a_row():
-    out = screen.render_open(_open_model(threads=[
+    out = screen.render_status(_model(threads=[
         {"item": "94266", "title": "latency\nbases", "age": 1, "out": "09:14\tMon",
          "status": "running 23h"},
         {"item": "94368", "title": "RFM spec", "age": 2, "out": "09:16 Mon",
@@ -225,7 +197,7 @@ def test_a_line_break_or_a_tab_in_a_value_cannot_split_a_row():
 
 
 def test_an_unknown_decision_age_does_not_draw_the_bar_of_a_fresh_one():
-    out = screen.render_open(_open_model(decisions=[
+    out = screen.render_status(_model(decisions=[
         {"what": "extension dating ruling", "days": None, "note": "blocks 94260"},
         {"what": "cohort window", "days": 0, "note": "raised this morning"}]))
     unknown = [line for line in out.splitlines() if "extension dating" in line][0]
@@ -236,7 +208,7 @@ def test_an_unknown_decision_age_does_not_draw_the_bar_of_a_fresh_one():
 
 
 def test_a_hands_age_is_derived_from_since_against_the_models_own_date():
-    out = screen.render_open(_open_model(when="2026-09-09 08:42", hands=[
+    out = screen.render_status(_model(when="2026-09-09 08:42", hands=[
         {"item": "94391", "where": "Desktop", "task": "verify internal/test = 1,207",
          "blocks": True, "check": "card reads 1207", "since": "2026-09-02"}]))
     row = [line for line in out.splitlines() if "Desktop" in line][0]
@@ -244,19 +216,11 @@ def test_a_hands_age_is_derived_from_since_against_the_models_own_date():
 
 
 def test_a_hands_row_with_no_since_falls_back_to_an_age_it_carries():
-    out = screen.render_open(_open_model(hands=[
+    out = screen.render_status(_model(hands=[
         {"item": "94391", "where": "Desktop", "task": "verify the card", "blocks": True,
          "age": "1d"}]))
     row = [line for line in out.splitlines() if "Desktop" in line][0]
     assert row.rstrip().endswith("1d")
-
-
-def test_the_alert_coverage_line_does_not_claim_the_returned_run_rows():
-    out = screen.render_open(_open_model(alerts=[
-        {"kind": "BACK", "text": "94368 RFM spec returned 22:10, falsified FAIL"}]))
-    coverage = [line for line in out.splitlines() if "swept" in line][0]
-    assert "cust schema only" in coverage
-    assert "run store" in coverage
 
 
 def test_an_age_of_nan_or_infinity_reads_as_missing_rather_than_raising():
@@ -265,54 +229,65 @@ def test_an_age_of_nan_or_infinity_reads_as_missing_rather_than_raising():
     assert screen.bar(float("nan")) == "?" * 10
 
 
-def test_the_duplicated_sentinels_still_match_the_modules_that_write_them():
-    """Final review item 5: screen spells UNAVAILABLE and UNREADABLE out again rather
-    than importing feeds and store, so a rename on either side would leave an unreadable
-    run record rendering as a data row with every column blank and no filename, which is
-    the crashed run visibility the LEAKS section exists for, lost with no error."""
+def test_the_duplicated_sentinel_still_matches_the_module_that_writes_it():
+    """screen spells UNREADABLE out again rather than importing store, so a rename there
+    would leave an unreadable run record rendering as a data row with every column blank
+    and no filename, the crashed run visibility the STUCK section exists for, lost with
+    no error."""
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-    import feeds
-    import seen
     import store
-    assert screen.UNAVAILABLE == feeds.UNAVAILABLE
     assert screen.UNREADABLE == store.UNREADABLE
-    assert screen.NEW == seen.NEW
 
 
-def test_an_arrival_does_not_print_new_to_New():
-    """Final review item 7: seen.NEW is lowercase so it cannot be read as the Azure
-    Boards state New, and the row printed it raw as new -> New, which is that confusion
-    back again."""
-    out = screen.render_close(_close_model(ado=[
-        {"item": "94500", "title": "RFM window", "before": screen.NEW, "after": "New",
-         "why": "opened this morning"}]))
-    row = [line for line in out.splitlines() if "94500" in line][0]
-    assert "first seen -> New" in row
-    assert "new -> New" not in row
+def test_a_verdict_dict_prints_the_first_measurement_and_the_count_of_the_rest():
+    out = screen.render_status(_model(returned=[
+        {"item": "94370", "landed": "10-19 22:10", "phase": "done", "verdict": {
+            "measurements": [{"name": "rows", "before": 100, "after": 98},
+                             {"name": "x", "value": 1}, {"name": "y", "value": 2}]}},
+        {"item": "94371", "landed": "10-19 22:10", "phase": "done", "verdict": {
+            "measurements": [{"name": "medians", "value": 301}]}},
+        {"item": "94372", "landed": "10-19 22:10", "phase": "done", "verdict": None},
+        {"item": "94373", "landed": "10-19 22:10", "phase": "done",
+         "verdict": {"measurements": []}}]))
+    rows = {}
+    for line in out.splitlines():
+        for item in ("94370", "94371", "94372", "94373"):
+            if item in line:
+                rows[item] = line
+    assert "rows before 100 after 98 +2" in rows["94370"]
+    assert rows["94371"].rstrip().endswith("medians 301")
+    assert "no measurement" in rows["94372"]
+    assert "no measurement" in rows["94373"]
 
 
-def test_a_real_before_state_is_not_translated():
-    out = screen.render_close(_close_model(ado=[
-        {"item": "94501", "title": "renewal view", "before": "Active",
-         "after": "Resolved", "why": "db half proven"}]))
-    row = [line for line in out.splitlines() if "94501" in line][0]
-    assert "Active -> Resolved" in row
+def test_a_decision_row_accepts_text_and_dated():
+    out = screen.render_status(_model(decisions=[
+        {"text": "pick the cut point", "dated": "2026-10-14"},
+        {"what": "keep the bar", "days": 2}]))
+    row = [line for line in out.splitlines() if "pick the cut point" in line][0]
+    assert "5d" in row
+    other = [line for line in out.splitlines() if "keep the bar" in line][0]
+    assert "2d" in other
 
 
-def test_an_outside_row_with_no_date_does_not_claim_nobody_was_asked():
-    """Final review item 4: a blank asked column used to print not asked, which is a
-    confident claim about a person outside the team made out of a missing clause."""
-    out = screen.render_open(_open_model(outside=[
-        {"who": "Tom and Jesse", "what": "12 role assignments", "waiting": "the cutover"}]))
-    row = [line for line in out.splitlines() if "Tom and Jesse" in line][0]
-    assert screen.UNDATED in row
-    assert screen.NOT_ASKED not in row
+def test_a_reasked_hands_row_reads_in_decisions_with_its_drop_date():
+    import hands_check
+    rows = hands_check.decision_rows([
+        {"item": "94391", "task": "verify", "since": "2026-09-20",
+         "reasked": "2026-10-07", "blocks": False}])
+    out = screen.render_status(_model(when="2026-10-19 08:42", decisions=rows))
+    row = [line for line in out.splitlines() if "keep or drop" in line][0]
+    assert "AB#94391 keep or drop: verify" in row
+    assert "12d" in row
+    assert row.rstrip().endswith("drops on 2026-10-21")
 
 
-def test_an_outside_row_prints_not_asked_only_when_the_caller_says_so():
-    out = screen.render_open(_open_model(outside=[
-        {"who": "Norma", "what": "a UAT reviewer", "asked": screen.NOT_ASKED,
-         "waiting": "ten stories"}]))
-    row = [line for line in out.splitlines() if "Norma" in line][0]
-    assert screen.NOT_ASKED in row
-    assert screen.UNDATED not in row
+def test_a_reasked_blocking_row_reads_in_decisions_with_no_drop_date():
+    import hands_check
+    rows = hands_check.decision_rows([
+        {"item": "94391", "task": "verify", "since": "2026-09-20",
+         "reasked": "2026-10-07", "blocks": True}])
+    out = screen.render_status(_model(when="2026-10-19 08:42", decisions=rows))
+    row = [line for line in out.splitlines() if "keep or drop" in line][0]
+    assert row.rstrip().endswith("holds UAT, will not drop; release by name")
+    assert "drops on" not in row

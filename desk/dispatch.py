@@ -1,10 +1,15 @@
-r"""The dispatch half of the desk: the brief it saves, the launch line it prints, and the
-check that stops two runs colliding on one file.
+r"""The dispatch half of the desk: the brief it saves, the two lines that start a run on
+it, and the check that stops two runs colliding on one file.
 
 Nothing here runs anything. The desk writes a prompt, saves it under the thread, and
-prints one launch line naming that saved prompt for a person to paste into a fresh
-terminal by hand. So this module assembles text and writes exactly one file, and there is no
-subprocess anywhere in it. A call that looks like it needs one belongs somewhere else.
+builds one line naming that saved prompt. The default is the canvas line, which the desk
+itself runs with its Bash tool: it calls the nodeterm canvas shim, opens a /work session
+as a station node under the desk on the canvas, and starts it at once. The fallback is
+the launch line, printed for Jon to paste into a fresh terminal by hand, and the desk
+takes it only when the shim answers that canvas control is not available in this session
+(CANVAS_UNAVAILABLE is the exact text it prints). Either way this module assembles text
+and writes exactly one file, and there is no subprocess anywhere in it. A call that looks
+like it needs one belongs somewhere else.
 
 The tier rule is asymmetric on purpose and the asymmetry is the whole argument. The
 default is the ceiling, and dropping below it needs a positive reason rather than an
@@ -34,6 +39,21 @@ long", which is the Windows command line limit. /work on the launch line naming 
 saved file fired 3 of 3, a 42,566 character brief among them, and each session read the
 file as its first act.
 
+The canvas line carries the same ask and was measured on 2026-10-16. The desk ran sh on
+the shim with open-claude, --model, --cwd, its own --request-id, --prompt and --run-now
+last on the line. The station came up as lineage under the desk with the orange arrow,
+and a prompt starting with /work was taken as the /work command with everything after it
+as the argument: session a035f85e started /work 94296 and wrote its run record. open-claude
+has no effort flag and no session name flag, so the effort rides the prompt as a sentence
+and nodeterm titles the station itself from Claude Code's own ai-title entry. The cwd is
+the checkout of the active concern, threads.concern_repo().
+
+The desk is a Claude Code session with a name, and the prompt carries that name. The
+station sends its gate questions and its handback to that session with the SendMessage
+tool, and runs report-outcome with a note keyed to the thread so the desk can match the
+row in the shim's list output to its thread. If no session by that name is live the
+station prints the handback in chat instead.
+
 Three blocks go into every brief and this module writes all three, so an author cannot
 forget one: the house constraints, the file ownership set, and the thread's trap
 register. The house constraints are one module level constant, HOUSE, so there is one
@@ -52,9 +72,17 @@ where all of this package's file writing lives.
 
 import datetime as dt
 import re
-from pathlib import Path
+import secrets
+import sys
+from pathlib import Path, PurePath, PureWindowsPath
 
 import threads
+
+# run_record is imported from the repo copy next to this package, the way store.py does it.
+_WORK_DIR = Path(__file__).resolve().parent.parent / "work"
+if str(_WORK_DIR) not in sys.path:
+    sys.path.insert(0, str(_WORK_DIR))
+import run_record
 
 # A declaration that starts with a drive letter is rooted, and so is a UNC path. Both
 # have to be placed against the repo root before they can be compared with the relative
@@ -80,6 +108,99 @@ _LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85" + chr(0x2028) + chr(0x2029)
 # history expansion in an interactive bash, which is what Jon pastes into. None of them
 # belong in a title that is a few words of English.
 _UNSAFE_IN_A_NAME = '"$`\\!'
+
+# The nodeterm canvas shim the canvas line calls and the text the shim prints when the
+# session it runs in has no canvas control. The shim belongs to nodeterm, which rewrites
+# it, and it lives outside the repo; the path was read off this machine on 2026-10-16.
+# CANVAS_UNAVAILABLE is copied from the shim's own guard, which echoes "Canvas control is
+# not available in this session (not a nodeterm agent node)." to stderr and exits 1 when
+# NODETERM_CANVAS_CONTROL is empty. It is the one answer that sends the desk to the launch
+# line. The shim's other failures, an endpoint that is unreachable or stale, are a canvas
+# that exists and did not answer, which is retried with the same saved line rather than
+# abandoned for a paste.
+SHIM = r"C:\Users\jon.eberly\AppData\Roaming\node-terminal\canvas-control\nodeterm.sh"
+CANVAS_UNAVAILABLE = "Canvas control is not available in this session"
+
+# Git Bash rewrites an argument that looks like a POSIX path before it reaches a native
+# program, and the shim hands the prompt to curl.exe as arg.prompt=<text>. Measured on
+# 2026-10-16 with --dry-run: "/work x" arrived as "C:/Program Files/Git/work x", and a
+# prompt carrying C:/Git/a.md was split at its colons into a Windows path list. The real
+# ask survived only because "brief: " happens to stop the rewrite, which is luck rather
+# than a rule. MSYS_NO_PATHCONV=1 is not the fix: under it the shim printed nothing and
+# exited 0. Excluding the one argument by its prefix left the prompt whole and the cwd
+# untouched, so the line sets that for the shim alone.
+CANVAS_ENV = "MSYS2_ARG_CONV_EXCL=arg.prompt="
+
+
+# The nodeterm rules, measured 2026-10-16. A request id is 1 to 64 letters, digits, '.',
+# '_', ':' or '-' starting with a letter or digit, and an id the server refuses opens
+# nothing. A station node id, which --after-success takes, is letters, digits, '-' and
+# '_' starting with a letter or digit, as in term-mvb1ne2c-a38e101c. A desk session name
+# is 1 to 64 letters, digits, '-', '_' or '.'. --after-success names at most 16 stations.
+# Each is used with fullmatch, never match: a $ anchor also matches before a final
+# newline, so a token ending in a newline passed match and broke the line in two after
+# --request-id.
+_REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
+# The harness can disambiguate a name it already has as "name [3c0f31]", a space, an
+# opening bracket, six hex characters and a closing bracket, so that form is valid too.
+_DESK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?: \[[0-9a-fA-F]{6}\])?")
+_NODE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+_TOKEN = re.compile(r"[A-Za-z0-9]+")
+_REQUEST_ID_MAX = 64
+_AFTER_SUCCESS_MAX = 16
+
+# What a station is told about the desk that opened it. The desk is a session with a name,
+# and SendMessage reaches a bare name that exactly matches one live session, so a gate
+# question or the handback goes straight to it. report-outcome is still run, because it
+# stays on the station's row in the shim's list output, and its note leads with the thread
+# key because list shows a node id and a title, and the title is nodeterm's own, so the
+# key is the only thing that ties the row back to the thread. The handback's first line
+# carries the same key prefix, for the same reason. If SendMessage finds no live session
+# by that name the station prints the handback in chat, which is where Jon can still
+# carry it by hand.
+_ROUTING = (
+    "Send to the desk by its bare name {bare} first. If SendMessage answers that the "
+    "name is ambiguous or asks for a ref, call ListAgents once and send to the row "
+    "{match}. If no agent by that name is listed, the desk has exited, the printed block "
+    "is the handback, and a gate ask then waits for Jon in your own chat. A production "
+    "ask goes to the desk as the structured block the work skill describes, and the desk "
+    "answers with granted {key} or declined {key}, never with the approve word.")
+
+_REPORT_BACK = (
+    "The desk dispatching you is the session named {desk}. When you reach a gate question "
+    "or a decision only Jon can make, send it to {bare} with the SendMessage tool as one "
+    "short message and wait for the reply. " + _ROUTING + " At the end of the run, run "
+    "report-outcome with "
+    "--outcome succeeded or --outcome failed and a one line --note starting {key}: so the "
+    "desk can match your outcome to its thread, then send your whole handback block to "
+    "{bare} with SendMessage and print the same block in chat, first line {key}: "
+    "succeeded or {key}: failed.")
+
+# The same ask for a station Jon pasted by hand. It has no canvas control, so there is no
+# report-outcome to run and the clause that asks for one is left out; the handback is
+# still sent and still printed.
+_REPORT_BACK_PASTED = (
+    "The desk dispatching you is the session named {desk}. When you reach a gate question "
+    "or a decision only Jon can make, send it to {bare} with the SendMessage tool as one "
+    "short message and wait for the reply. " + _ROUTING + " At the end of the run, send "
+    "your whole handback "
+    "block to {bare} with SendMessage and print the same block in chat, first line {key}: "
+    "succeeded or {key}: failed.")
+
+
+def _report_text(template, desk, key):
+    """A report-back template filled in, with the desk's bare name and how to find its row.
+
+    desk may carry a bracketed ref after the name. SendMessage is tried on the bare name
+    first, and only when it reports the name ambiguous does the station list agents and
+    pick the row by that ref, so a desk with no ref is matched by its name alone.
+    """
+    bare, _, ref = desk.partition(" [")
+    if ref:
+        match = "whose bracketed ref is %s" % ref.rstrip("]")
+    else:
+        match = "whose name is %s" % bare
+    return template.format(desk=desk, bare=bare, match=match, key=key)
 
 # The two strings the wave plan reads back out of a saved prompt, and the reason both
 # are constants rather than sentences written where they are emitted. Nothing stores the
@@ -292,12 +413,12 @@ def _same_file(path):
     rooted = bool(_DRIVE.match(text)) or text.startswith("//")
     parts = _segments(text)
     if rooted:
-        root = _segments(str(threads.repo_root()))
+        root = _segments(str(threads.concern_repo()))
         if parts[:len(root)] != root:
             raise ValueError(
                 "%r is an absolute path outside %s, so nothing here can say which repo "
                 "file it is and the ownership check would pass by not matching it; "
-                "declare it relative to the repo root" % (path, threads.repo_root()))
+                "declare it relative to the repo root" % (path, threads.concern_repo()))
         parts = parts[len(root):]
     if parts and parts[0] == "..":
         raise ValueError(
@@ -375,8 +496,16 @@ def _heading(at):
 
 
 def launch_line(item, date, title, mechanical=None, deploys=False, published=False, *,
-                brief, at):
+                brief, at, desk=None):
     """The one line pasted into a fresh terminal to start one run, /work included.
+
+    This is the fallback route. The desk prints it only when the shim says canvas
+    control is not available; otherwise canvas_line opens the run on the canvas with the
+    same ask. The session starts in whatever directory Jon pastes the line into.
+
+    desk is the name of the desk session. When it is passed the ask also carries the
+    desk sentence, so a pasted station can send its gate questions and its handback to
+    the desk with SendMessage as a canvas station does. Without it the ask is unchanged.
 
     The name is <item>_<M-D>_<title>, and with no work item the item part drops and the
     title runs longer. item is None when no item exists yet; an empty string is refused
@@ -408,7 +537,29 @@ def launch_line(item, date, title, mechanical=None, deploys=False, published=Fal
         invoke = "/work %s" % item
     parts.append("%d-%d" % (date.month, date.day))
     parts.append(title)
+    ask = _ask(invoke, heading, brief)
+    if desk is not None:
+        if item is None:
+            raise ValueError(
+                "a launch line with a desk needs the thread key as item; the handback's "
+                "first line leads with it, and None leaves the desk nothing to match")
+        ask = _safe_in_a_name("a launch ask", _one_line("a launch ask", "%s %s" % (
+            ask, _report_text(_REPORT_BACK_PASTED, _desk_name("desk", desk), item))))
+    if item is not None:
+        _bind(item)
+    return 'claude -n "%s" %s "%s"' % (
+        "_".join(parts), _tier(mechanical, deploys, published), ask)
 
+
+def _ask(invoke, heading, brief):
+    """The /work ask both lines carry: the one block of the saved brief the run reads.
+
+    One helper for both routes, so the station on the canvas and the session Jon pastes
+    are told exactly the same thing and a later edit to the wording cannot move one of
+    them and not the other. The brief has to exist and hold the heading exactly once,
+    because a pointer to nothing starts /work with no brief at all, and a pointer to a
+    heading that appears twice leaves the session to pick either brief.
+    """
     path = threads.Path(brief) if not isinstance(brief, threads.Path) else brief
     if not path.is_absolute():
         raise ValueError(
@@ -425,11 +576,409 @@ def launch_line(item, date, title, mechanical=None, deploys=False, published=Fal
             "%s holds %d blocks headed %r, and the launch line has to name exactly one"
             % (path, len(at_lines), heading))
     pointer = _safe_in_a_name("a brief path", _one_line("a brief path", path.as_posix()))
-    ask = ("%s brief: the block headed %s, starting at line %d, in %s. Read that block "
-           "whole from that line and run it as the task."
-           % (invoke, heading, at_lines[0], pointer))
-    return 'claude -n "%s" %s "%s"' % (
-        "_".join(parts), _tier(mechanical, deploys, published), ask)
+    return ("%s brief: the block headed %s, starting at line %d, in %s. Read that block "
+            "whole from that line and run it as the task."
+            % (invoke, heading, at_lines[0], pointer))
+
+
+def _tier_flags(tier):
+    """The model alias and the effort word out of one tier string.
+
+    Read off the string _tier returned rather than decided a second time, so the canvas
+    line can never put a run on a model the launch line would not have chosen for the
+    same brief. open-claude takes --model and has no effort flag, so the effort goes
+    into the prompt as a sentence instead.
+    """
+    words = tier.split()
+    flags = dict(zip(words[0::2], words[1::2]))
+    if len(words) % 2 or set(flags) != {"--model", "--effort"}:
+        raise ValueError(
+            "the tier %r is not one --model and one --effort pair, so the canvas line "
+            "cannot say which model or effort the run gets" % (tier,))
+    return flags["--model"], flags["--effort"]
+
+
+def _node_id(label, value):
+    """One nodeterm node id, or a ValueError.
+
+    A blank id is refused for the reason _one_line gives, and here it matters more than
+    usual: NODETERM_NODE_ID read from an environment that does not carry it comes back
+    empty, and a station told to report to an empty node reports to nobody while the
+    desk waits for it.
+    """
+    text = _one_line(label, value)
+    if not _NODE_ID.fullmatch(text):
+        raise ValueError(
+            "%s must be a nodeterm node id, letters, digits, '-' and '_' starting with a "
+            "letter or digit, as in term-mvb1ne2c-a38e101c (got %r)" % (label, value))
+    return text
+
+
+def _desk_name(label, value):
+    """The name of the desk session, or a ValueError.
+
+    SendMessage reaches a bare name that matches one live session exactly, so the name
+    is checked against the charset the prompt can carry whole: 1 to 64 letters, digits,
+    '-', '_' or '.'. A blank name is refused for the reason _one_line gives, since a
+    station told to message nobody waits on a reply that never comes.
+    """
+    text = _one_line(label, value)
+    if not _DESK_NAME.fullmatch(text):
+        raise ValueError(
+            "%s must be a session name, a letter or digit then letters, digits, '-', '_' "
+            "or '.', up to 64, optionally followed by ' [' and six hex characters and "
+            "']', as in powerbi-20 (got %r)" % (label, value))
+    return text
+
+
+def _node_ids(label, value):
+    """The stations an armed open waits on, as a list of node ids, or a ValueError.
+
+    A bare string is refused rather than iterated, for the reason _file_list gives: one
+    id passed where a list belongs iterates as single characters, and each character of
+    term-mvb1ne2c is a valid node id on its own, so the open would arm against a dozen
+    stations that do not exist rather than the one that does. An empty list is refused
+    because it waits on nothing, which is --run-now said less clearly, and nodeterm
+    names at most 16 stations on one open.
+    """
+    if isinstance(value, str):
+        raise ValueError(
+            "%s must be a list of node ids, not one string; a string iterates as single "
+            "characters and each one would be read as a station (got %r)" % (label, value))
+    try:
+        items = list(value)
+    except TypeError:
+        raise ValueError("%s must be a list of node ids (got %r)" % (label, value))
+    if not items:
+        raise ValueError(
+            "%s may not be empty; an open that waits on no station is --run-now, so pass "
+            "None for that" % (label,))
+    if len(items) > _AFTER_SUCCESS_MAX:
+        raise ValueError(
+            "%s names %d stations and nodeterm takes at most %d on one open"
+            % (label, len(items), _AFTER_SUCCESS_MAX))
+    return [_node_id("%s entry %d" % (label, index + 1), item)
+            for index, item in enumerate(items)]
+
+
+def _request_id(key, title, date, token):
+    """<key>-<label>-<MMDD>-<token>, cut to the nodeterm limit and checked against it.
+
+    The id is what makes a retry safe. nodeterm remembers it per node for 24 hours and
+    answers a repeat with the first reply, so a reply lost to a timeout is retried with
+    the same saved line and opens nothing new, while a fresh id would open a second
+    station on the same brief. The label is only there so a person reading the id can
+    tell which run it is; the key and the token carry the identity, so the label is the
+    part that gets cut when the whole would pass 64 characters, and it drops out
+    entirely when the key leaves no room for it or the title has no letters or digits.
+    A key too long to fit even alone is cut too, never refused.
+    """
+    if not isinstance(token, str) or not _TOKEN.fullmatch(token):
+        raise ValueError(
+            "a request id token must be letters and digits, as secrets.token_hex(3) "
+            "gives, so the id stays inside the nodeterm charset (got %r)" % (token,))
+    stamp = "%02d%02d" % (date.month, date.day)
+    tail = "-%s-%s" % (stamp, token)
+    # A thread key has no length limit and a request id does, so a long slug is cut
+    # rather than refused: refusing left the desk with a valid thread and no route to
+    # open it, since only the unavailable text sends it to the launch line. The token
+    # carries the uniqueness, and the station's note still leads with the whole key.
+    key = key[:max(_REQUEST_ID_MAX - len(tail), 1)].rstrip("-._:") or key[:1]
+    fixed = key + tail
+    label = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+    room = _REQUEST_ID_MAX - len(fixed) - 1
+    label = label[:max(room, 0)].strip("-")
+    request = "%s-%s-%s-%s" % (key, label, stamp, token) if label else fixed
+    if not _REQUEST_ID.fullmatch(request):
+        raise ValueError(
+            "the request id %r is not 1 to 64 letters, digits, '.', '_', ':' or '-' "
+            "starting with a letter or digit, so nodeterm would refuse it and open "
+            "nothing; the thread key is the part that broke it" % (request,))
+    return request
+
+
+def canvas_line(item, date, title, mechanical=None, deploys=False, published=False, *,
+                brief, at, desk, after_success=None, token=None):
+    """The one line the desk runs to open a run as a station on the nodeterm canvas.
+
+    It is sh on the shim, with CANVAS_ENV set for that one command, calling open-claude
+    with the model, the concern's checkout as cwd (threads.concern_repo()), a request id,
+    the prompt, and --run-now last, which the shim requires because an older shim reads
+    the token after a flag as that flag's value. The prompt is the same ask launch_line
+    carries, then the effort sentence, then the report-back sentence naming the desk, so
+    the station starts in /work on the same block of the same brief.
+
+    item is the thread key and None is refused. launch_line takes None for a dispatch
+    with no thread; this line cannot, because the request id and the note the station
+    reports with both lead with the key, and a station with no key reports a row the
+    desk has no thread to match against.
+
+    The model comes from the same _tier call as launch_line, CEILING giving opus and
+    MECHANICAL giving sonnet, and the effort word from the same tier string. desk is the
+    name of the desk's own session and is required, since it is the session the station
+    sends to; it is 1 to 64 letters, digits, '-', '_' or '.', else ValueError. token defaults to six random
+    hex characters and is injectable so a test can pin the id.
+
+    after_success, when given, is the list of stations this one waits on, and the line
+    then carries --after-success with those ids in place of --run-now, because nodeterm
+    refuses the two together. The station is created at once and starts only when
+    every named station has run report-outcome with --outcome succeeded.
+
+    Every character that changes a double quoted argument is refused in the prompt
+    rather than escaped, by the same test the launch name uses: the line is written to
+    a file and run by sh, and an escape that read correctly in one shell would be the
+    one place the prompt arrived different from what was saved.
+    """
+    if item is None:
+        raise ValueError(
+            "a canvas line needs the thread key as item; the request id and the note the "
+            "station reports with both lead with it, and None leaves the desk nothing to "
+            "match the station's row against")
+    date = _a_date("a launch date", date)
+    title = _safe_in_a_name("a launch title", _one_line("a launch title", title))
+    heading = _heading(at)
+    key = _safe_in_a_name("a work item", _one_line("a work item", item))
+    desk = _desk_name("desk", desk)
+    waits = None if after_success is None else _node_ids("after_success", after_success)
+    request = _request_id(key, title, date,
+                          secrets.token_hex(3) if token is None else token)
+    model, effort = _tier_flags(_tier(mechanical, deploys, published))
+
+    prompt = "%s Run at %s effort. %s" % (
+        _ask("/work %s" % key, heading, brief), effort,
+        _report_text(_REPORT_BACK, desk, key))
+    prompt = _safe_in_a_name("a canvas prompt", _one_line("a canvas prompt", prompt))
+    if not prompt.startswith("/work"):
+        raise ValueError(
+            "a canvas prompt has to start with /work or the station starts an ordinary "
+            "session that writes no run record (got %r)" % (prompt[:40],))
+    cwd = _safe_in_a_name("the concern repo", _one_line(
+        "the concern repo", threads.concern_repo().as_posix()))
+    start = "--run-now" if waits is None else "--after-success %s" % ",".join(waits)
+    _bind(key)
+    return '%s sh "%s" open-claude --model %s --cwd "%s" --request-id %s --prompt "%s" %s' % (
+        CANVAS_ENV, SHIM, model, cwd, request, prompt, start)
+
+
+# Characters refused anywhere in a plain session's prompt. The desk used to hand a plain
+# session its whole brief through open-claude --prompt-file, and on 2026-11-03 nodeterm
+# cut two of those prompts at a double quote, so neither session saw its handback section
+# (jebskills#19). The prompt is therefore one short line pointing at the brief, and the
+# line passes through sh on the desk side and then through whatever shell nodeterm types
+# it into, PowerShell by default. Each character here either ends a quoted argument in
+# one of those shells (the three quote marks, and the typographic quotes PowerShell also
+# reads as quotes), expands into something else (the dollar sign, the backtick, the
+# percent sign in cmd, the exclamation mark in an interactive bash), escapes the next
+# character (the backslash on sh, the caret in cmd) or ends or redirects the command (the
+# semicolon, the ampersand, the pipe and the angle brackets). Any character outside
+# printable ASCII is refused as well, which takes in every line break and control
+# character and leaves no lookalike to slip a quote through.
+_UNSAFE_IN_A_PLAIN_PROMPT = "\"'`$%;&|<>^\\!" + "".join(
+    chr(code) for code in (0x2018, 0x2019, 0x201A, 0x201B, 0x201C, 0x201D, 0x201E, 0x201F))
+
+# What open-claude --model takes on a plain line: an alias such as opus or a model id such
+# as claude-opus-5-5. Anything else fails inside the session on its first turn rather than
+# at open time, so a typo is refused here instead.
+_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+_PLAIN_ASK = ("Read and follow {brief} with the Read tool, then send the handback it names "
+              "to {desk}.")
+
+# The only path shapes a plain line carries: a drive letter, then segments of letters,
+# digits, '.', '_', '~' and '-'. Checking characters alone let words through, so a folder
+# named with a space and a sentence could rewrite who the handback goes to, and a space
+# then '@' reads to the session as a file mention. The drive letter keeps out device
+# paths (//?/ and //./) and UNC paths, which the existence check would otherwise send to
+# a network host. '~' stays because 8.3 short names carry it, as the scratchpad path does
+# before it is resolved.
+_BRIEF_PATH = re.compile(r"[A-Za-z]:(?:/[A-Za-z0-9._~-]+)+")
+_CWD_PATH = re.compile(r"[A-Za-z]:(?:/[A-Za-z0-9._~-]+)*/?")
+
+
+def _plain_path(label, value, shape):
+    """The path as the slashed text a plain line carries, or a ValueError.
+
+    A str or a Path is taken; anything else, a str subclass included, is refused, since
+    its __str__ is what would be printed. Surrounding whitespace and line breaks are
+    refused rather than trimmed, the characters are checked by _plain_safe so the error
+    names the one that failed, and the whole is then held to shape.
+    """
+    if type(value) is not str and not isinstance(value, PurePath):
+        raise ValueError("%s must be a str or a Path (got %s %r)"
+                         % (label, type(value).__name__, value))
+    raw = str(value)
+    _one_line(label, raw)
+    if raw != raw.strip():
+        raise ValueError(
+            "%s may not start or end with whitespace; it would be dropped from the line "
+            "and name a different place (got %r)" % (label, raw))
+    text = PureWindowsPath(raw).as_posix()
+    _plain_safe(label, text)
+    if not shape.fullmatch(text):
+        raise ValueError(
+            "%s must be an absolute path on a drive letter whose segments are letters, "
+            "digits, '.', '_', '~' and '-' only, so nothing in it reads as words, a "
+            "mention or a network path (got %r)" % (label, text))
+    return text
+
+
+def _plain_safe(label, text):
+    """The text back again, or a ValueError naming every character that would not survive.
+
+    Refused rather than escaped, for the reason canvas_line gives: the line is run by sh
+    and then retyped by nodeterm into another shell, and an escape that reads correctly in
+    one of them is the place the prompt arrives different from what was written. A run of
+    two spaces is refused too, because nodeterm collapses every run of whitespace in a
+    prompt to one space, so a path holding two would arrive naming a file that does not
+    exist.
+    """
+    bad = sorted(set(char for char in text
+                     if char in _UNSAFE_IN_A_PLAIN_PROMPT
+                     or not (0x20 <= ord(char) <= 0x7E)))
+    if bad:
+        raise ValueError(
+            "%s may not contain %s; the prompt passes through sh and then the shell "
+            "nodeterm types it into, where those characters end the argument, expand, "
+            "escape or start another command, and the session gets a different prompt "
+            "from the one written (got %r)"
+            % (label, ", ".join(repr(char) for char in bad), text))
+    if "  " in text:
+        raise ValueError(
+            "%s may not contain two spaces in a row; nodeterm collapses whitespace in a "
+            "prompt, so the session would read a different text (got %r)" % (label, text))
+    return text
+
+
+def plain_line(brief, *, model, request_id, desk, group=None, cwd=None,
+               after_success=None):
+    """The one line the desk runs to open a plain session, one that is not /work.
+
+    It is sh on the shim with CANVAS_ENV set, calling open-claude with the model, either
+    --group naming the worktree group the session opens into or --cwd naming its working
+    directory, the request id, and a prompt of one line telling the session to Read the
+    brief file and send the handback it names to the desk. It ends with --run-now, or
+    --after-success with one station id in place of it, since nodeterm refuses the two
+    together.
+
+    This is the only route for a plain session. Passing the whole brief with --prompt-file
+    let nodeterm cut the prompt at some double quotes on 2026-11-03, and two sessions never
+    saw their handback section; a one line prompt with no shell characters in it always
+    arrived whole, so the brief stays in its file and the session reads it with the Read
+    tool.
+
+    brief is the absolute path of a .md file that exists. desk is the desk session's name,
+    with or without the bracketed ref ListAgents shows, as in powerbi-e3 [2520b7]. Exactly
+    one of group and cwd is given: group is a nodeterm node id, and cwd is an absolute
+    directory that exists. request_id follows the nodeterm rule, and a retry passes the
+    same one so nodeterm replays the first reply rather than opening a second session.
+
+    Every value placed on the line is refused, never repaired, when it carries a character
+    in _UNSAFE_IN_A_PLAIN_PROMPT or anything outside printable ASCII. Nothing is written:
+    unlike canvas_line, no thread is bound, because a plain session runs no /work and the
+    gate has nothing to bind it to.
+    """
+    # Each value that goes on the line has to be a plain str, checked by exact type. A str
+    # subclass passes every regex on its real characters and is then printed by %s through
+    # its own __str__, which the falsifier pass of 2026-11-03 used to put a second command
+    # on the line through model, request_id, group and after_success.
+    for label, value in (("model", model), ("request_id", request_id), ("desk", desk),
+                         ("group", group), ("after_success", after_success)):
+        if value is None and label in ("group", "after_success"):
+            continue
+        if type(value) is not str:
+            raise ValueError("%s must be a plain str (got %s %r)"
+                             % (label, type(value).__name__, value))
+        if value != value.strip():
+            raise ValueError(
+                "%s may not start or end with whitespace; it would be trimmed rather than "
+                "used as written (got %r)" % (label, value))
+
+    pointer = _plain_path("brief", brief, _BRIEF_PATH)
+    path = threads.Path(pointer)
+    if path.suffix.lower() != ".md":
+        raise ValueError(
+            "brief must be a .md file, the saved brief the session reads (got %r)" % (pointer,))
+    if not path.is_file():
+        raise ValueError(
+            "brief %s does not exist, so the session would start with nothing to read; "
+            "write the brief first" % (pointer,))
+    # An 8.3 short name or an alternate data stream can pass the suffix test on the name
+    # as written while naming something else, so the file is resolved to its long name
+    # and that form is checked again and is the one the prompt carries.
+    pointer = _plain_path("brief", path.resolve(strict=True), _BRIEF_PATH)
+    if threads.Path(pointer).suffix.lower() != ".md":
+        raise ValueError(
+            "brief resolves to %s, which is not a .md file" % (pointer,))
+
+    _plain_safe("desk", desk)
+    desk = _plain_safe("desk", _desk_name("desk", desk))
+
+    if not _MODEL.fullmatch(model):
+        raise ValueError(
+            "model must be an alias or model id, letters, digits, '.', '_' and '-', as in "
+            "opus or claude-opus-5-5 (got %r)" % (model,))
+    if not _REQUEST_ID.fullmatch(request_id):
+        raise ValueError(
+            "request_id must be 1 to 64 letters, digits, '.', '_', ':' or '-' starting "
+            "with a letter or digit, or nodeterm refuses it and opens nothing (got %r)"
+            % (request_id,))
+
+    if (group is None) == (cwd is None):
+        raise ValueError(
+            "pass exactly one of group and cwd; group opens the session in a worktree "
+            "group's directory and cwd names one, and nodeterm takes one place to start")
+    if group is not None:
+        place = "--group %s" % _node_id("group", group)
+    else:
+        where = _plain_path("cwd", cwd, _CWD_PATH)
+        if not threads.Path(where).is_dir():
+            raise ValueError("cwd must be a directory that exists (got %r)" % (where,))
+        place = '--cwd "%s"' % _plain_path(
+            "cwd", threads.Path(where).resolve(strict=True), _CWD_PATH)
+
+    if after_success is None:
+        start = "--run-now"
+    else:
+        start = "--after-success %s" % _node_id("after_success", after_success)
+
+    prompt = _plain_safe("a plain prompt", _one_line(
+        "a plain prompt", _PLAIN_ASK.format(brief=pointer, desk=desk)))
+    return '%s sh "%s" open-claude --model %s %s --request-id %s --prompt "%s" %s' % (
+        CANVAS_ENV, SHIM, model, place, request_id, prompt, start)
+
+
+def _bind(key):
+    """Tell the gate which concern this thread's run belongs to, before the line goes out.
+
+    The desk writes the binding because it has no run record and so is not gated, and the
+    run cannot pick its own concern. Writing the live store needs WORK_STATE_REAL=1, which
+    threads.bind_key sets for the call and restores, since this process is the one that
+    means to write.
+    """
+    threads.bind_key(key)
+
+
+def _production_block():
+    """The production paragraph and the live pre-production declarations, as prose."""
+    lines = []
+    for entry in threads.preproduction():
+        if entry.get("expired"):
+            continue
+        lines.append("%s %s is pre-production until %s: %s"
+                     % (entry["host"], entry["schema"], entry["until"], entry["note"]))
+    if not lines:
+        lines = ["no declarations"]
+    return (
+        "The gate classes a write by where it lands. Only sdproddw is relaxed by "
+        "readers: the gate checks the catalog closure for report facing readers, and an "
+        "object nobody reads there is pre-production and needs no word. The cust schema "
+        "on sdproddw, everything on prddb09 and every other production host is "
+        "production always, whatever the closure says. A declaration below only lifts a "
+        "closure that could not be measured, and readers always win, so an object with a "
+        "report facing reader stays production. The desk has already bound the concern "
+        "to this item, so your run record passes nothing for it. Declarations this "
+        "concern has made:\n\n"
+        + "\n".join(lines))
 
 
 def assemble(item, task_text, owned, forbidden, traps):
@@ -457,8 +1006,9 @@ def assemble(item, task_text, owned, forbidden, traps):
         item = _one_line("a work item", item)
         heading = "# Dispatch %s" % item
 
-    blocks = [heading, task_text, "## House constraints", _house_for(item),
-              "## Files this run owns"]
+    blocks = [heading + "\nconcern: %s" % threads.concern(), task_text,
+              "## House constraints", _house_for(item), "## Production",
+              _production_block(), "## Files this run owns"]
     if owned:
         blocks.append(OWNED_MARKER)
         blocks.append(_fenced("\n".join(owned)))

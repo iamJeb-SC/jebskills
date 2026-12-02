@@ -1,71 +1,43 @@
-"""The two screens the desk prints, at the morning open and at the close.
+"""The status block the desk prints at resume and appends at close.
 
 This module is pure. It takes one model dict and returns a string. It reads no file,
 runs no command, imports no sibling for data and never asks the clock what day it is, so
-the whole screen is testable without a run store, a board feed or an Azure DevOps round
-trip behind it. The skill assembles the model out of seen, store and feeds; this renders
-it. The one piece of date arithmetic it does, turning a hands item's since into an age,
-measures against the model's own date rather than against today.
+the whole block is testable without a run store behind it. The skill assembles the model
+out of threads, store and impact; this renders it. The one piece of date arithmetic it
+does, turning a hands item's since into an age, measures against the model's own date
+rather than against today.
 
-That purity is why the three values it has to recognise are spelled out again here as
-UNAVAILABLE, UNREADABLE and NEW rather than imported from feeds, store and seen.
-Importing any of them would drag a subprocess call and a filesystem walk into a renderer,
-and the cost of the duplication is three string literals that have not moved. Nothing in
-the module enforces that, so tests/test_screen.py pins all three against the modules that
-own them: a rename on either side would otherwise leave an unreadable run record
-rendering as a data row with every column blank and no filename, silently.
+The three values it has to recognise are spelled out here as UNREADABLE rather than
+imported from store, because importing it would drag a filesystem walk into a renderer.
+Nothing in the module enforces that, so tests/test_screen.py pins it against the module
+that owns it.
 
-Four things the screen refuses to do, each of them a way a screen has broken before.
+Four things the block refuses to do, each of them a way a screen has broken before.
 
-It never reads a row by index, by a bare subscript or by a bare get. store.all_records,
-store.stuck and store.hands all return a heterogeneous list, and a file that would not
-parse comes back as a row carrying only the unreadable key with no item on it at all.
-feeds.items does the same with the unavailable key, and a section may perfectly well be
-handed a bare string. One such row in a list is ordinary rather than rare, so every field
-goes through _get, which answers for a mapping and for a string alike, and a row that
-carries nothing real is printed as the note it is.
+It never reads a row by index, by a bare subscript or by a bare get. store.stuck and
+store.hands return a heterogeneous list, and a file that would not parse comes back as a
+row carrying only the unreadable key. A section may perfectly well be handed a bare
+string, which is what the swept lines are. Every field goes through _get, which answers
+for a mapping and for a string alike, and a row that carries nothing real is printed as
+the note it is.
 
 It never prints an empty section as a bare clean result, and it never lets an absent
 section masquerade as an empty one. A section whose key is present and empty prints its
 header and one line naming what it read and found nothing. A section whose key the model
 never carried says exactly that instead, because a skill part way through assembling, or
-one that forgot a key, would otherwise read at 08:42 as a clean desk. That is the same
-distinction between no answer and no work that the unavailable row draws, applied one
-level up.
+one that forgot a key, would otherwise read as a clean desk.
 
-The alert sweep goes further and states its coverage on every screen, full or empty. It
-reads three cust schema objects belonging to one epic, so on a day spent on BOP triage or
-YREG it has nothing to read, and a clean result there would report an all clear over work
-it never looked at.
-
-And it distinguishes no answer from no work inside a section too. A row on the
-unavailable key alone is a reconcile failure, meaning the authority did not answer and
-the desk knows nothing about the section; the same row alongside real rows is a board
-failure, meaning the rows are all there and only the epic and changed columns are blank.
-Printing an empty section for the first case would be a lie, so the first case says so
-and the second says only what it lost.
-
-Two contracts the assembling code owns rather than this module, written down here so
-they are not lost. Every row seen.transitions returns is safe to pass to seen.marker,
-departures included, so the screen never filters before it renders and the marker column
-carries all four glyphs, being plus for an arrival, bang for a change, dash for a
-departure and a space for one that sat still. And the skill replaces state["items"]
-outright rather than merging today's over yesterday's, because a merge reports the same
-departed item every morning forever while a replace reports it once.
+It distinguishes no answer from no work inside a section: a section holding nothing but
+notes about unreadable records says it has no answer rather than nothing to report.
 
 Thread age comes off the model as the age of the thread, counted from when the thread
-opened rather than from today's dispatch, because running 7h reads identically whether
-the thread started this morning or last Thursday. The renderer prints what it is handed
-and labels it age, and the test that pins it hands a thread dispatched today an age of
-five days and asserts the screen says five.
+opened, because running 7h reads identically whether the thread started this morning or
+last Thursday. The renderer prints what it is handed and labels it age.
 
-The leaks section has a key of its own rather than riding the alert channel, because a
-run that crashed and never reached the archive is invisible everywhere else and a section
-the skill has to fill is a section the skill cannot forget. Its empty line says both run
-store directories were listed, so a swept and clean store reads differently from one
-nothing ever looked at.
+The sections are THREADS, RETURNED, STUCK, SWEPT, YOUR HANDS and DECISIONS, and on the
+final block at close CHANGES as well. The stuck section has a key of its own because a
+run that crashed and never reached the archive is invisible everywhere else.
 """
-
 import datetime as dt
 
 # Every width in the file lives here, so widening a column is one edit rather than a
@@ -84,33 +56,15 @@ MARKER_BLANK = " "
 GUTTER = " "
 
 # What a truncated value ends with, so a cut value reads as cut rather than as a short
-# one. ASCII on purpose, since these screens land in a terminal and in a markdown file.
+# one. ASCII on purpose, since these blocks land in a terminal and in a markdown file.
 CUT = "..."
 
 # What a missing value reads as in a column that is otherwise a number or a date.
 NONE_SHOWN = "--"
 
-# The two answers the asked column has for a row with no date on it, which are not the
-# same answer. NOT_ASKED is a claim about the outside world and only a caller that knows
-# it may make it, so it has to be put in the field by name. UNDATED is what a row with
-# nothing in that field gets, because threads.append_blocked dates its own entries now
-# and a line reaching here without one is an old hand edit whose date nobody recorded.
-NOT_ASKED = "not asked"
-UNDATED = "date unknown"
-
-# The two keys a row carries in place of anything real. UNAVAILABLE is what feeds.items
-# puts on a row when reconcile or the board could not be read; UNREADABLE is what store
-# puts on a row for a record file that would not parse.
-UNAVAILABLE = "unavailable"
+# The key a row carries in place of anything real when a record file would not parse,
+# spelled out here as store.UNREADABLE is, for the reason in the module docstring.
 UNREADABLE = "unreadable"
-
-# seen.NEW, spelled out here for the same reason those two are, and what the ADO row
-# prints in its place. seen.NEW is lowercase precisely so it cannot be read as the Azure
-# Boards state New, and then the row printed it as "new -> New", which is that confusion
-# back again one line later. FIRST_SEEN says what the sentinel means and is short enough
-# that the longest real state still prints whole beside it.
-NEW = "new"
-FIRST_SEEN = "first seen"
 
 # What a section says when every row it has is a note about something being unreadable.
 NO_ANSWER = "so this section has no answer rather than nothing to report"
@@ -120,33 +74,32 @@ NO_ANSWER = "so this section has no answer rather than nothing to report"
 ABSENT = ("the model carries no %s list, so nothing here was read and this is not "
           "an all clear")
 
-# Section titles, in the order the screens print them.
-OVERNIGHT = "OVERNIGHT"
+# Section titles, in the order the block prints them.
 THREADS = "THREADS"
-LEAKS = "LEAKS"
+RETURNED = "RETURNED"
+STUCK = "STUCK"
+SWEPT = "SWEPT"
 HANDS = "YOUR HANDS"
 DECISIONS = "DECISIONS"
-OUTSIDE = "OUTSIDE"
-TODAY = "TODAY"
 CHANGES = "CHANGES"
-ADO = "ADO"
-UNDOCKETED = "UNDOCKETED"
 
 # Column widths, one group per section. Each width includes the gap that follows it, and
 # one column of that gap always survives whatever the value, so two columns never merge.
 # A None width is the last column on the row and is neither padded nor cut.
-W_ALERT_KIND = 7
-
 W_THREAD_ITEM = 7
 W_THREAD_TITLE = 17
 W_THREAD_AGE = 8
 W_THREAD_OUT = 16
 W_THREAD_BACK = 12
 
-W_LEAK_RUN = 7
-W_LEAK_PHASE = 12
-W_LEAK_VERDICT = 10
-W_LEAK_SEEN = 22
+W_RETURNED_RUN = 7
+W_RETURNED_LANDED = 12
+W_RETURNED_PHASE = 10
+
+W_STUCK_RUN = 7
+W_STUCK_PHASE = 12
+W_STUCK_VERDICT = 10
+W_STUCK_SEEN = 22
 
 W_HAND_WHERE = 10
 W_HAND_TASK = 47
@@ -157,38 +110,23 @@ W_DECISION_WHAT = 30
 W_DECISION_BAR = 12
 W_DECISION_AGE = 5
 
-W_OUTSIDE_WHO = 14
-W_OUTSIDE_WHAT = 28
-W_OUTSIDE_ASKED = 13
-
 W_CHANGE_RUN = 7
 W_CHANGE_OBJECT = 27
 W_CHANGE_WHERE = 11
 W_CHANGE_ACTION = 27
 
-W_ADO_ITEM = 7
-W_ADO_TITLE = 24
-W_ADO_MOVE = 29
-
-W_UNDOCKETED_BY = 10
-W_UNDOCKETED_FINDING = 45
-
 # What each section says when its key is present and its list is empty. Every one of them
 # names what was read rather than only reporting the emptiness, because the emptiness on
 # its own reads as an all clear and it usually means the check did not cover today.
 EMPTY = {
-    THREADS: "read the run store, no thread is open",
-    LEAKS: "listed both run store directories, nothing is orphaned, stale or parked "
-           "at build",
+    THREADS: "read the concern's thread files, no thread is open",
+    RETURNED: "listed the archive since the last cut point, no run came back",
+    STUCK: "listed the live run directory, nothing is orphaned, stale or parked at build",
+    SWEPT: "ran the sweep of dead sessions, no record was cleared",
     HANDS: "read every run record, nothing is waiting on a person at a keyboard",
     DECISIONS: "no ruling is sitting with me",
-    OUTSIDE: "nobody outside the team is holding anything up",
-    TODAY: "no first move proposed",
     CHANGES: "read the change table of every run that came back, nothing landed",
-    ADO: "compared the seen state against reconcile, no work item moved",
-    UNDOCKETED: "read every run that came back, no finding is without a work item",
 }
-
 
 def rule(title):
     """The section rule, always exactly RULE_WIDTH characters.
@@ -222,100 +160,42 @@ def bar(days, cap=BAR_CAP):
     return ("#" * count) + ("-" * (cap - count))
 
 
-def render_open(model):
-    """The morning open screen as one string.
+def render_status(model, final=False):
+    """The status block as one string.
 
-    Reads alerts, alert_scope, threads, stuck, hands, decisions, outside, today, window
-    and when off the model. A key the model does not carry prints as absent rather than
-    as empty, because a screen that quietly reports an all clear over a section nobody
-    assembled is worse than one that raises.
+    Reads concern, when, threads, returned, stuck, swept, hands and decisions off the
+    model, and changes as well when final is true, which is the block written at close.
+    A key the model does not carry prints as absent rather than as empty, because a block
+    that quietly reports an all clear over a section nobody assembled is worse than one
+    that raises.
     """
-    lines = [_header("DESK OPEN", model)]
-    lines.extend(_open_sections(model))
-    return "\n".join(lines) + "\n"
-
-
-def render_close(model):
-    """The close screen, being the open's sections with three more on the end.
-
-    The three are what landed, what moved in Azure DevOps, and what was found with no
-    work item behind it. The last of those is the category that evaporates overnight,
-    which is why it gets a section of its own rather than a line in a summary.
-    """
-    lines = [_header("DESK CLOSE", model)]
-    lines.extend(_open_sections(model))
-    for build in (_changes_section, _ado_section, _undocketed_section):
+    lines = [_header("DESK STATUS", model)]
+    builds = [_thread_section, _returned_section, _stuck_section, _swept_section,
+              _hand_section, _decision_section]
+    if final:
+        builds.append(_changes_section)
+    for build in builds:
         lines.append("")
         lines.extend(build(model))
     return "\n".join(lines) + "\n"
-
-
-def _open_sections(model):
-    """The seven sections both screens share, blank line separated."""
-    lines = []
-    for build in (_alert_section, _thread_section, _leak_section, _hand_section,
-                  _decision_section, _outside_section, _today_section):
-        lines.append("")
-        lines.extend(build(model))
-    return lines
 
 
 def _header(label, model):
-    """The one line above the first rule, carrying the window and the two counts.
+    """The one line above the first rule, carrying the concern and the two counts.
 
     The counts come off the thread rows rather than off the model, so a model that
     disagrees with itself cannot print a count that contradicts the section below it.
 
-    The two halves never touch. A long left half, which the open screen writes on a day
-    the session is not on the large window and has to say so, pushes the right half along
-    rather than running into it.
+    The two halves never touch. A long left half pushes the right half along rather than
+    running into it.
     """
     _, threads = _split(_rows(model, "threads"))
     blocked = sum(1 for row in threads if _get(row, "blocked"))
-    right = "window %s   %d threads   %d blocked" % (
-        _text(model.get("window")) or NONE_SHOWN, len(threads), blocked)
-    left = ("%s  %s" % (label, _text(model.get("when")))).rstrip()
+    right = "%d threads   %d blocked" % (len(threads), blocked)
+    left = ("%s %s  %s" % (label, _text(model.get("concern")),
+                           _text(model.get("when")))).rstrip()
     gap = max(HEADER_GAP, RULE_WIDTH - len(right) - len(left))
     return left + (" " * gap) + right
-
-
-def _alert_section(model):
-    """The overnight sweep, which states its coverage whether or not it found anything.
-
-    The coverage line is not a nicety. All three objects the sweep reads live in the cust
-    schema and that schema belongs to one epic, so on a day spent anywhere else the sweep
-    has nothing to read, and a section that printed a clean result would be reporting an
-    all clear over work it never looked at.
-
-    This section is also the channel for a run that came back, which arrives as a row with
-    a kind of BACK. Those rows do not come out of the sweep, and the coverage line says
-    so, because the one section whose whole job is stating its provenance is the last
-    place to let a foreign row inherit it.
-    """
-    scope = _text(model.get("alert_scope")) or "no scope recorded"
-    lines = [rule(OVERNIGHT)]
-    if "alerts" not in model:
-        lines.append(_note("swept %s" % (scope,)))
-        lines.append(_note(ABSENT % ("alerts",)))
-        return lines
-    notes, rows = _split(_rows(model, "alerts"))
-    if rows:
-        lines.append(_note("swept %s; a BACK row comes from the run store rather than "
-                           "the sweep" % (scope,)))
-    else:
-        lines.append(_note("swept %s" % (scope,)))
-    lines.extend(_note(note) for note in notes)
-    if not rows:
-        if notes:
-            lines.append(_note(NO_ANSWER))
-        else:
-            lines.append(_note("nothing came back, so anything outside that sweep is "
-                               "unchecked"))
-        return lines
-    for row in rows:
-        lines.append(_row(_marker(row), [(_field(row, "kind"), W_ALERT_KIND),
-                                         (_field(row, "text"), None)]))
-    return lines
 
 
 def _thread_section(model):
@@ -338,31 +218,88 @@ def _thread_section(model):
     return _section(THREADS, model, "threads", None, cells)
 
 
-def _leak_section(model):
+def _returned_section(model):
+    """Runs that came back since the cut point, straight off store.returned_since.
+
+    One row per run, with the verdict the falsifier gave it or NONE_SHOWN for a run the
+    desk has not judged. The renderer prints what it is handed and judges nothing.
+    """
+    labels = [("run", W_RETURNED_RUN), ("landed", W_RETURNED_LANDED),
+              ("phase", W_RETURNED_PHASE), ("verdict", None)]
+
+    def cells(row):
+        return [(_field(row, "item"), W_RETURNED_RUN),
+                (_field(row, "landed") or NONE_SHOWN, W_RETURNED_LANDED),
+                (_field(row, "phase") or NONE_SHOWN, W_RETURNED_PHASE),
+                (_verdict_text(_get(row, "verdict")), None)]
+    return _section(RETURNED, model, "returned", labels, cells)
+
+
+def _verdict_text(verdict):
+    """A verdict as one short phrase, since a run record carries it as a dict.
+
+    The first measurement prints as name before X after Y, or name value when it has only
+    a value, and the count of further measurements follows as +n. A null, empty or
+    unreadable verdict prints as no measurement. A verdict already written as text prints
+    as it stands.
+    """
+    if isinstance(verdict, str):
+        return verdict or "no measurement"
+    if not isinstance(verdict, dict):
+        return "no measurement"
+    entries = verdict.get("measurements")
+    if not isinstance(entries, list) or not entries:
+        return "no measurement"
+    first = entries[0]
+    if not isinstance(first, dict):
+        return "no measurement"
+    name = ""
+    for key in ("name", "what", "label", "metric"):
+        if first.get(key) not in (None, ""):
+            name = _text(first.get(key))
+            break
+    if "before" in first or "after" in first:
+        body = "before %s after %s" % (_text(first.get("before")), _text(first.get("after")))
+    else:
+        body = _text(first.get("value"))
+    out = ("%s %s" % (name, body)).strip()
+    if len(entries) > 1:
+        out += " +%d" % (len(entries) - 1)
+    return out
+
+
+def _swept_section(model):
+    """The lines store.sweep_dead returned, one per line, as plain sentences."""
+    def cells(row):
+        return [(_field(row, "text"), None)]
+    return _section(SWEPT, model, "swept", None, cells)
+
+
+def _stuck_section(model):
     """Runs nothing is going to move on its own, straight off store.stuck.
 
-    This is the one section whose rows nothing else on either screen can carry. A run
+    This is the one section whose rows nothing else in the block can carry. A run
     whose session died is left in the run store at phase orphaned and nothing automatic
     ever promotes it, so it reaches neither the archive nor the returns channel, and the
     record measured on 2026-09-09 sat there four days. Without a section of its own it
-    would sit invisible under six honest sounding empty lines.
+    would sit invisible under honest sounding empty lines.
 
     The rows are run records, so every field is read with _get and a record file that
     would not parse arrives on the unreadable key and prints as a note. A blank verdict is
     the signal on a run parked at build rather than an absence worth hiding, so it prints
     as NONE_SHOWN rather than as a gap.
     """
-    labels = [("run", W_LEAK_RUN), ("phase", W_LEAK_PHASE), ("verdict", W_LEAK_VERDICT),
-              ("last seen", W_LEAK_SEEN), ("why", None)]
+    labels = [("run", W_STUCK_RUN), ("phase", W_STUCK_PHASE), ("verdict", W_STUCK_VERDICT),
+              ("last seen", W_STUCK_SEEN), ("why", None)]
 
     def cells(row):
-        return [(_field(row, "item"), W_LEAK_RUN),
-                (_field(row, "phase") or NONE_SHOWN, W_LEAK_PHASE),
-                (_field(row, "verdict") or NONE_SHOWN, W_LEAK_VERDICT),
+        return [(_field(row, "item"), W_STUCK_RUN),
+                (_field(row, "phase") or NONE_SHOWN, W_STUCK_PHASE),
+                (_field(row, "verdict") or NONE_SHOWN, W_STUCK_VERDICT),
                 (_field(row, "heartbeat") or _field(row, "started") or NONE_SHOWN,
-                 W_LEAK_SEEN),
+                 W_STUCK_SEEN),
                 (_field(row, "why"), None)]
-    return _section(LEAKS, model, "stuck", labels, cells)
+    return _section(STUCK, model, "stuck", labels, cells)
 
 
 def _hand_section(model):
@@ -397,44 +334,24 @@ def _decision_section(model):
     Decisions and outside are two queues on purpose. A ruling is mine to make and its
     clock is my own, while a role assignment is a person I have to chase, so they never
     share a section however similar the rows look.
+
+    A row names its text as what, or as text when it came straight off the thread store,
+    and its age as days, or as dated, measured against the model's own date.
     """
+    as_of = _date(model.get("when") or model.get("date"))
+
     def cells(row):
         days = _get(row, "days")
-        return [(_field(row, "what"), W_DECISION_WHAT),
+        if days is None and _get(row, "dated") is not None:
+            start = _date(_get(row, "dated"))
+            if start is not None and as_of is not None and as_of >= start:
+                days = (as_of - start).days
+        what = _field(row, "what") or _field(row, "text")
+        return [(what, W_DECISION_WHAT),
                 (bar(days), W_DECISION_BAR),
                 (_age(days), W_DECISION_AGE),
                 (_field(row, "note"), None)]
     return _section(DECISIONS, model, "decisions", None, cells)
-
-
-def _outside_section(model):
-    """People outside the team who are holding something up.
-
-    The difference between asked nine days ago and asked nobody yet is the whole content
-    of the row, so asked prints as its own column and an unasked one says so rather than
-    coming through as a blank.
-
-    A blank is its own third answer and no longer borrows the second. This column used to
-    default to NOT_ASKED, which turned a missing clause into a confident claim that nobody
-    outside the team had been chased. NOT_ASKED is now only ever printed because a caller
-    named it, and a row that simply carries no date gets UNDATED, which claims nothing.
-    """
-    labels = [("who", W_OUTSIDE_WHO), ("what", W_OUTSIDE_WHAT),
-              ("asked", W_OUTSIDE_ASKED), ("waiting", None)]
-
-    def cells(row):
-        return [(_field(row, "who"), W_OUTSIDE_WHO),
-                (_field(row, "what"), W_OUTSIDE_WHAT),
-                (_field(row, "asked") or UNDATED, W_OUTSIDE_ASKED),
-                (_field(row, "waiting") or NONE_SHOWN, None)]
-    return _section(OUTSIDE, model, "outside", labels, cells)
-
-
-def _today_section(model):
-    """The proposed moves, one line each, written as sentences rather than columns."""
-    def cells(row):
-        return [(_field(row, "text"), None)]
-    return _section(TODAY, model, "today", None, cells)
 
 
 def _changes_section(model):
@@ -454,43 +371,6 @@ def _changes_section(model):
                 (_field(row, "action"), W_CHANGE_ACTION),
                 (_field(row, "impact"), None)]
     return _section(CHANGES, model, "changes", labels, cells)
-
-
-def _ado_section(model):
-    """Work item state that moved since the last screen, as before then after.
-
-    A departure comes through here as its last seen state moving to Closed or removed,
-    which reads wide on purpose, because the reconcile filter drops Closed, Removed, Done
-    and Completed alike and cannot tell a close from a removal.
-
-    An arrival is the mirror of it and needs the same treatment. seen gives the before as
-    its NEW sentinel, and printing that raw reads as "new -> New", which is the exact
-    confusion the lowercase sentinel was chosen to avoid, so it prints as FIRST_SEEN
-    instead. Only that one value is translated; every other before is a real state and
-    goes through untouched.
-    """
-    def cells(row):
-        before = _field(row, "before")
-        if before == NEW:
-            before = FIRST_SEEN
-        move = "%s -> %s" % (before or "?", _field(row, "after") or "?")
-        return [(_field(row, "item"), W_ADO_ITEM),
-                (_field(row, "title"), W_ADO_TITLE),
-                (move, W_ADO_MOVE),
-                (_field(row, "why"), None)]
-    return _section(ADO, model, "ado", None, cells)
-
-
-def _undocketed_section(model):
-    """Findings with no work item behind them, which is the category that evaporates."""
-    labels = [("found by", W_UNDOCKETED_BY), ("finding", W_UNDOCKETED_FINDING),
-              ("belongs under", None)]
-
-    def cells(row):
-        return [(_field(row, "found_by"), W_UNDOCKETED_BY),
-                (_field(row, "finding"), W_UNDOCKETED_FINDING),
-                (_field(row, "belongs"), None)]
-    return _section(UNDOCKETED, model, "undocketed", labels, cells)
 
 
 def _section(title, model, key, labels, cells):
@@ -541,19 +421,15 @@ def _split(rows):
     """Rows sorted into notes about what could not be read, and rows with content.
 
     This is the one place the heterogeneous lists are handled. store.hands and store.stuck
-    return a row carrying only unreadable for a record file that would not parse, and
-    feeds.items returns a row carrying only unavailable when reconcile refused or the
-    board file was torn. Both are ordinary states rather than rare ones, so they are
-    separated out and printed as the notes they are rather than run through a column
-    layout that would read every field off them as blank.
+    return a row carrying only unreadable for a record file that would not parse. That is
+    an ordinary state rather than a rare one, so the row is separated out and printed as
+    the note it is rather than run through a column layout that would read every field
+    off it as blank.
     """
     notes = []
     real = []
     for row in rows:
         if isinstance(row, dict):
-            if UNAVAILABLE in row:
-                notes.append(_text(row.get(UNAVAILABLE)))
-                continue
             if UNREADABLE in row:
                 notes.append("could not read %s" % (_text(row.get(UNREADABLE)),))
                 continue
@@ -613,8 +489,8 @@ def _marker(row):
 def _get(row, key, default=None):
     """One field off a row, whatever shape the row turned out to be.
 
-    Every read of every row on either screen goes through here. A row is a mapping nearly
-    always and a bare string in the today section, and a bare string anywhere else would
+    Every read of every row in the block goes through here. A row is a mapping nearly
+    always and a bare string in the swept section, and a bare string anywhere else would
     take the whole render down on an AttributeError if any section called get on it
     directly. So a string answers for its own text key and for nothing else, and anything
     else answers for nothing at all.
