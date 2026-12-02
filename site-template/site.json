@@ -1,0 +1,37 @@
+{
+  "tracker": {
+    "kind": "none",
+    "org": null,
+    "owner": null,
+    "project_team": {},
+    "no_unattended_move": []
+  },
+  "production": {
+    "hosts": [],
+    "always": {},
+    "preprod_hosts": [],
+    "preprod_databases": {},
+    "refused_schemas": []
+  },
+  "catalog": {
+    "repo": null,
+    "targets": [],
+    "default_target": null
+  },
+  "desk": {
+    "root": null,
+    "house_required": false
+  },
+  "canvas": {
+    "shim": null
+  },
+  "tone": {
+    "strict_repos": [],
+    "hook": false
+  },
+  "commit_text": {
+    "hook": false,
+    "strict_clones": [],
+    "strict_repo_ids": []
+  }
+}

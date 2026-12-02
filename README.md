@@ -2,7 +2,23 @@
 
 This repository holds two skills for Claude Code and what they depend on. `/work` takes one item from a written scope through a build to a checked report, behind a command gate that asks for a typed word before anything risky runs. `/desk` plans a day of such work, hands out prompts for separate sessions and checks what comes back. Beside them sit two agent definitions, a tone lint for written text, a script and a command that post a one line note to a work item, and one installer that puts all of it in place.
 
-This file is the install guide. What the skills do and how to use them is in [work/README.md](work/README.md) and [desk/README.md](desk/README.md).
+This file is the install guide. What is in here, and what you type to use each part, is listed next. How the two skills work is in [work/README.md](work/README.md) and [desk/README.md](desk/README.md). [SETUP.md](SETUP.md) is the worksheet for giving a machine of your own a tracker, a list of production hosts and house rules.
+
+## What is in here
+
+| Part | Kind | What you type | What it does |
+| --- | --- | --- | --- |
+| `work` | Skill | `/work <item>` or `/work <a few words>` | Takes one item from a written scope through a build to a report that a fresh agent has tried to disprove. The item is a work item number with a tracker and a short name without one. |
+| `desk` | Skill | `/desk`, `/desk <concern>`, `/desk <item>`, `/desk <a few words>`, `/desk check`, `/desk done <item>`, `/desk preprod <host> <schema> until <date> <note>`, `/desk close` | A foreman for one concern. It plans the work, writes a prompt for each `/work` session and opens it, checks what comes back against data and keeps a status log. It never builds. |
+| `desk-board` | Skill | `/desk-board` | Opens the read-only desk board, as a nodeterm web node or in the default browser. |
+| `ado-note` | Command | `/ado-note <item> <sentence>` | Posts a one sentence note to a work item you own. With no tracker it says there is nowhere to post and stops. |
+| `recon` | Agent | Nothing. A session dispatches it. | A read-only fact finder for the front of a task. |
+| `falsifier` | Agent | Nothing. A session dispatches it. | Tries to disprove a build or a claim against data. |
+| Command gate | Hooks | `approve`, `approve <item>`, `decline <item>`, `pause`, `release <item>`, each as the whole message | Inside a `/work` run, asks for the typed word before a production write and the other gated classes, refuses a push to a protected branch, and guards its own code and state. |
+| Usage guard | Hook | Nothing | Warns when a session's context passes 150,000 tokens, and when the weekly limit reaches 90 percent. |
+| Finished toast | Hook | Nothing | Shows a Windows toast when a run this session owns finishes. |
+| Tone lint | Hook, off until a site asks for it | Nothing | Refuses written text that reads as machine written. |
+| Commit text check | Hook, off until a site asks for it | Nothing | Checks the text of a commit or a pull request before the command runs. |
 
 ## What it needs
 
@@ -40,7 +56,7 @@ Neither of the two optional hooks is wired: the tone lint does not run after fil
 
 ## Install with a site folder
 
-A site folder holds what one machine or one employer adds: the tracker, the production hosts, the catalog and house rules. It lives outside this repository, in whatever repository or folder suits it, and is handed to the installer by path.
+A site folder holds what one machine or one employer adds: the tracker, the production hosts, the catalog and house rules. It lives outside this repository, in whatever repository or folder suits it, and is handed to the installer by path. `site-template` in this repository is a starter to copy, with every key present and nothing filled in, and [SETUP.md](SETUP.md) walks through filling it in.
 
 ```
 py -X utf8 <repo>/install.py --site <site folder>
