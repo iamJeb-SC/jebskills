@@ -49,7 +49,13 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote
 
-ORG = "https://sevencorners.visualstudio.com/"
+import siteconfig
+
+# The tracker's organisation url, from the site file. None on an install with no tracker.
+ORG = siteconfig.get("tracker.org")
+# What kind of tracker this install has. Branch policies are an Azure DevOps thing, so
+# anything but ado has none to read and protected_branches says so without calling az.
+TRACKER_KIND = str(siteconfig.get("tracker.kind") or "none").strip().lower()
 ADO_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798"
 POLICY_API = "7.1"
 POLICY_PAGE = 3000
@@ -57,7 +63,7 @@ POLICY_PAGE = 3000
 # forever. Twenty pages is 60000 configurations, against 2515 in the largest project here.
 MAX_POLICY_PAGES = 20
 
-CACHE_PATH = Path(r"C:\Users\jon.eberly\.claude\state\work\policy-cache.json")
+CACHE_PATH = siteconfig.state_root() / "policy-cache.json"
 CACHE_TTL_DAYS = 30
 # How old a cached answer may be before it stops being usable even as an offline
 # fallback. Past this the answer is old enough that a policy could have been added and
@@ -72,7 +78,7 @@ EVERY_BRANCH = "(every branch in the repository)"
 
 # A project name this module is willing to put in a url or on an az command line. It is
 # deliberately narrower than what Azure DevOps allows, because the name arrives from the
-# origin remote and the only projects here are Axis Code and Business Intelligence. A
+# origin remote and the projects it was written for have plain two-word names. A
 # name outside this class raises PolicyUnknown, which reads as protected, so the cost of
 # being too strict is a run that opens a pull request rather than one that pushes.
 _SAFE_PROJECT = re.compile(r"^[A-Za-z0-9 ._~-]{1,200}$")
@@ -95,7 +101,7 @@ _SAFE_TOKEN = re.compile(r"^[A-Za-z0-9._~-]{1,200}$")
 
 # az has no way to print a response header, so the only route to the continuation token
 # is the header dump that --debug writes to stderr. Measured on 2026-09-02: a request for
-# 100 of Axis Code's 2515 configurations logged the line
+# 100 of one project's 2515 configurations logged the line
 # INFO: cli.azure.cli.core.util:     'x-ms-continuationtoken': '305'
 # and a follow-up passing continuationToken=305 returned a page whose first row was id
 # 305. A request that fits in one page logs no such line at all.
@@ -138,7 +144,7 @@ _REMOTE = re.compile(
 # hostile remote, with that variable holding &echo INJECTED>file&, wrote the file. The
 # url no longer needs an escape either, because az accepts an unencoded project segment
 # and encodes it itself, measured returning the same 2515 rows for
-# .../Axis Code/_apis/policy/configurations.
+# a project url with a space in its name.
 _CMD_UNSAFE = re.compile(r'[&|<>^"%\r\n]')
 
 # What the last protected_branches call did, so a caller can tell a fresh network read
@@ -232,17 +238,17 @@ def _json(text, what):
 def parse_remote(url):
     """Split an Azure DevOps remote url into org url, project and repository name.
 
-    Two shapes are in use here and both have to parse. C:\\Git\\PowerBI points at
-    https://sevencorners.visualstudio.com/Business%20Intelligence/_git/Power%20BI with no
-    collection segment, and C:\\Git\\Cornerstone-Platform points at
-    https://sevencorners.visualstudio.com/DefaultCollection/Axis%20Code/_git/Cornerstone-Platform
+    Two shapes are in use here and both have to parse. One checkout points at
+    https://<org>.visualstudio.com/Some%20Project/_git/Some%20Repo with no collection
+    segment, and another points at
+    https://<org>.visualstudio.com/DefaultCollection/Other%20Project/_git/Other-Repo
     with one. The segment immediately before _git is always the project, so anything
     earlier is a collection and is returned separately rather than being mistaken for the
-    project. Percent escapes are decoded, so the first url yields project "Business
-    Intelligence" and repository "Power BI".
+    project. Percent escapes are decoded, so the first url yields project "Some Project"
+    and repository "Some Repo".
 
     The collection is left out of the returned org url on purpose. Both az calls work
-    without it against sevencorners.visualstudio.com, and including it makes az repos
+    without it against a visualstudio.com host, and including it makes az repos
     show print a warning about Azure DevOps Server before answering correctly.
     """
     text = (url or "").strip()
@@ -354,7 +360,7 @@ def configurations_url(org, project):
     the one legitimate reason a percent sign had to be allowed through to a command line
     that cmd.exe re-expands, which is what made the %HOSTILE_VAR% injection possible.
     Measured on 2026-09-02, az takes the segment unencoded and encodes it itself, so
-    .../Axis Code/_apis/policy/configurations returned the same 2515 rows. A name holding
+    a project url with a space in its name returned the same 2515 rows. A name holding
     anything outside _SAFE_PROJECT is refused rather than escaped.
     """
     if not _SAFE_PROJECT.match(str(project or "")):
@@ -373,7 +379,7 @@ def _policy_page(url, token=None):
     --debug is on because the token exists only in the header dump it writes to stderr.
     The body carries count and value and nothing else, so without the header a page that
     came back exactly full is indistinguishable from a page that was cut short, and a cut
-    short read drops rows silently. Dropping Cornerstone's four rows returns an empty
+    short read drops rows silently. Dropping one repository's four rows returns an empty
     protected list, which a caller reads as permission to push to master.
     """
     params = ["api-version=%s" % POLICY_API, "$top=%d" % POLICY_PAGE]
@@ -412,7 +418,7 @@ def blocking_policies(org, project):
     module docstring. Filtering is blocking_branches' job.
 
     $top is a page size rather than a limit. Measured on 2026-09-02, the API obeys it
-    exactly, Axis Code holds 2515 configurations and 394 of them sit on refs/heads/master
+    exactly, one project holds 2515 configurations and 394 of them sit on refs/heads/master
     alone, so the old fixed 3000 left 16 percent of headroom in a project that grows. A
     page that comes back full is followed with the continuation token, and a full page
     with no readable token raises rather than answering, because the alternative is
@@ -552,7 +558,7 @@ def blocking_branches(rows, guid):
 
     A row counts only when isEnabled and isBlocking are both true, it is not deleted, and
     one of its scope entries names this repository GUID with matchKind Exact and a
-    refs/heads/ ref. Cornerstone has a build policy on refs/heads/main that is disabled,
+    refs/heads/ ref. One repository has a build policy on refs/heads/main that is disabled,
     and it must not count; its four enabled blocking policies on refs/heads/master are
     four separate rows and collapse to the single name "master". A nested name keeps all
     of its segments, because the corpus really does hold branches such as DV/47733 and
@@ -588,7 +594,7 @@ def blocking_prefixes(rows, guid):
     Two shapes land here. A scope with matchKind Prefix protects every branch under a
     prefix, so a Prefix scope on refs/heads/releases/ covers releases/2026-09 and every
     other branch in that folder. A scope with a repositoryId and no refName at all covers
-    every branch in the repository; the Axis Code corpus holds exactly one of those, an
+    every branch in the repository; the measured corpus holds exactly one of those, an
     enabled blocking file size restriction on an unrelated repository.
 
     Neither can be written as a branch name, and reporting the folder string as if it
@@ -603,7 +609,7 @@ def blocking_prefixes(rows, guid):
     REFS/, refs/heads with no trailing slash, or * was discarded by both functions and
     the pair answered branches [] and prefixes [], so a scope protecting every branch in
     the repository read as no protection at all. Against the real corpus, with
-    Cornerstone protected only by a Prefix scope on refs/heads, protected_branches
+    one repository protected only by a Prefix scope on refs/heads, protected_branches
     returned an empty list. Any counting scope with a match kind that is not Exact lands
     here whatever its ref looks like.
     """
@@ -690,9 +696,9 @@ def _find_entry(cache, identity):
     Both lookups check the project and repository name. The path lookup used to match on
     the path alone, and because a cache hit makes no az call the GUID key is never
     compared against the repository's real GUID either, so nothing checked that the entry
-    described the same repository. An entry recording Cornerstone-Platform with no
-    protected branches, keyed under a made-up GUID but carrying a repo_path of
-    C:\\Git\\Cornerstone, was served for a Cornerstone lookup and answered with an empty
+    described the same repository. An entry recording one repository with no
+    protected branches, keyed under a made-up GUID but carrying the path of another
+    checkout, was served for a lookup of that other repository and answered with an empty
     list. A path is reused whenever a working tree is deleted and re-cloned from a
     different repository, or a folder is renamed, and entries are pruned only when the
     matched entry's own GUID turns out to be wrong, so nothing ages the wrong one out.
@@ -754,7 +760,7 @@ def _refuse_stale(entry, err):
     An empty branch list is refused outright however young it is. A stale answer is worth
     serving only when it says a branch is protected, because that is the direction that
     keeps a run safe. Serving an empty one is exactly the failure to avoid:
-    Cornerstone-Platform's master is genuinely unprotected today and cached as an empty
+    one repository's master is genuinely unprotected today and cached as an empty
     list, so add a policy to it, let the az token expire, and an unbounded fallback hands
     back the old empty answer and the run pushes to master.
     """
@@ -797,8 +803,17 @@ def protected_branches(repo_path, refresh=False):
     The limits are in _stale_answer. A complete miss with no usable entry raises
     PolicyUnknown, and a caller treats that as protected. So does a repository carrying a
     prefix scoped policy, whose branch set cannot be written as a list of names.
+
+    An install whose site file names no Azure DevOps tracker has no branch policy to read.
+    It raises PolicyUnknown before git or az is asked anything, so a run there stores no
+    list, and the gate then lets it push only a branch named for the run and refuses its
+    default branch.
     """
     LAST_READ.clear()
+    if TRACKER_KIND != "ado":
+        raise PolicyUnknown(
+            "this install has no Azure DevOps tracker (tracker.kind is %s), so there is no "
+            "branch policy to read and az was not asked" % (TRACKER_KIND,))
     identity = repo_identity(repo_path)
     cache = load_cache()
     guid, entry = _find_entry(cache, identity)

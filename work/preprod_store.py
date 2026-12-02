@@ -7,8 +7,10 @@ a file a run could edit, so a run could declare its own writes safe. Now the onl
 the typed word handled in gate_prompt, which a run cannot type.
 
 The validation is the desk's own. The host is stripped, lowercased and cut at the first dot,
-and only sdproddw is accepted. The schema has its brackets and case stripped and cust is
-refused, because cust is production whatever anyone declares. The until date has to parse as
+and only a host the site file lists under production.preprod_hosts is accepted. The schema
+has its brackets and case stripped and a schema under production.refused_schemas is refused,
+because it is production whatever anyone declares. An install with no site file accepts no
+host at all, so nothing can be declared there. The until date has to parse as
 an ISO date written with hyphens, not in the past and not more than one calendar year out. A blank
 note is refused, and so is a schema literally named drop, which the typed word would read as
 the drop form. Declaring the same concern, host and schema again replaces the earlier entry.
@@ -26,11 +28,18 @@ import re
 from datetime import date, datetime
 from pathlib import Path
 
-STORE_DIR = Path(r"C:\Users\jon.eberly\.claude\state\work")
+import siteconfig
+
+
+def _lowered(values):
+    return tuple(str(value).strip().lower() for value in values or () if str(value).strip())
+
+
+STORE_DIR = siteconfig.state_root()
 FILE_NAME = "preproduction.json"
-ACCEPTED_HOSTS = ("sdproddw",)
+ACCEPTED_HOSTS = _lowered(siteconfig.get("production.preprod_hosts", []))
 # Jon's list, the same one action_class keeps as ALWAYS_PRODUCTION.
-REFUSED_SCHEMAS = ("cust",)
+REFUSED_SCHEMAS = _lowered(siteconfig.get("production.refused_schemas", []))
 
 
 def path(store_dir=None):
@@ -62,7 +71,8 @@ def _host(value):
     host = str(value or "").strip().lower().split(".")[0]
     if host not in ACCEPTED_HOSTS:
         raise ValueError("host %r is not one a declaration can name; only %s"
-                         % (value, ", ".join(ACCEPTED_HOSTS)))
+                         % (value, ", ".join(ACCEPTED_HOSTS)
+                            or "a host the site file lists, and it lists none"))
     return host
 
 

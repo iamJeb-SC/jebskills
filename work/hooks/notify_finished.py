@@ -32,10 +32,23 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 
-import run_record  # noqa: E402
-from hooks import usage_state  # noqa: E402
+import siteconfig  # noqa: E402
 
-CACHE_DIR = Path.home() / ".claude" / "cache" / "work_notify"
+try:
+    import run_record  # noqa: E402
+    from hooks import usage_state  # noqa: E402
+except siteconfig.SiteConfigError as _site_error:
+    # Imported by anything else, the error is the importer's to see. Run as the hook, a
+    # damaged site file shows no toast and still exits 0. The reason goes to stderr and
+    # nothing goes to stdout, which the harness reads; the stop gate beside this hook is
+    # the one that tells Jon.
+    if __name__ != "__main__":
+        raise
+    print("The work hooks cannot run: %s No toast was shown."
+          % siteconfig.repair_message(_site_error), file=sys.stderr)
+    sys.exit(0)
+
+CACHE_DIR = siteconfig.claude_dir() / "cache" / "work_notify"
 TOAST_SCRIPT = HERE / "show_toast.ps1"
 FRESH_SECONDS = 2 * 3600
 TITLE = "/work finished"
@@ -94,7 +107,13 @@ def launch_toast(title, message):
 
     No console window and no inherited handles: the harness waits for the hook's own
     output to close, so a child holding that pipe would hold the stop open with it.
+
+    False when no toast was started: the script is missing, the platform is not Windows,
+    where the toast is not available, or PowerShell could not be started.
     """
+    if os.name != "nt":
+        # A Windows toast through Windows PowerShell. Not available on this platform.
+        return False
     if not TOAST_SCRIPT.exists():
         return False
     exe = shutil.which("powershell") or os.path.join(
@@ -102,10 +121,13 @@ def launch_toast(title, message):
         "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
     flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0)
              | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-    subprocess.Popen([exe, "-NoProfile", "-File", str(TOAST_SCRIPT),
-                      "-Title", title, "-Message", message],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, close_fds=True, creationflags=flags)
+    try:
+        subprocess.Popen([exe, "-NoProfile", "-File", str(TOAST_SCRIPT),
+                          "-Title", title, "-Message", message],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=True, creationflags=flags)
+    except OSError:
+        return False
     return True
 
 

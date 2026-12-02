@@ -40,15 +40,16 @@ import time
 # action_class imports this module, so there is no cycle.
 import action_class
 import re
+import siteconfig
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-DEFAULT_ROOT = Path(r"C:\Users\jon.eberly\.claude\state\work")
+DEFAULT_ROOT = siteconfig.state_root()
 
 # Where install_hooks.py puts the copy the hooks actually run from. A module sitting
 # there is the installed gate rather than a checkout, which is one of the two ways a
 # process is allowed to write the real store. See _real_store_opt_in.
-INSTALLED_ROOT = Path(r"C:\Users\jon.eberly\.claude\hooks\work")
+INSTALLED_ROOT = siteconfig.installed_root()
 
 # The environment variable a process sets to say it means to write the live store. The
 # three hooks in this repository set it at the top of their own module, before they
@@ -273,15 +274,15 @@ _UNC_ADMIN = re.compile(r"^\\\\([^\\]+)\\([A-Za-z])\$(?=[\\/]|$)")
 def _drive_form(text):
     r"""The plain drive path a Windows long-path or admin-share prefix is naming.
 
-    \\localhost\c$\Git\PowerBI and C:\Git\PowerBI are one working tree, but Path
-    resolved the first to C:\localhost\c$\Git\PowerBI, which is not merely a different
+    \\localhost\c$\repos\tree and C:\repos\tree are one working tree, but Path
+    resolved the first to C:\localhost\c$\repos\tree, which is not merely a different
     spelling, it is wrong: start allowed a second run in a tree that already had one,
     because neither containment check could see they were the same place. Only a name
-    that means this machine is folded, since \\otherbox\c$\Git\PowerBI is genuinely
+    that means this machine is folded, since \\otherbox\c$\repos\tree is genuinely
     somewhere else.
 
     Each prefix branch folds again rather than returning, because the two prefixes
-    stack: \\?\UNC\localhost\c$\Git stripped once is \\localhost\c$\Git, which is the
+    stack: \\?\UNC\localhost\c$\repos stripped once is \\localhost\c$\repos, which is the
     admin share this function exists to fold and which a single pass walked straight
     past. Measured, a second run was recorded into a tree the first run already held by
     naming it in the long form, and re-recording a tree in that form on the run that
@@ -301,8 +302,8 @@ def _norm(path):
     """A resolved absolute path, or None when the value is empty or unusable.
 
     A relative path is refused rather than resolved. Path.resolve fills in whatever
-    directory the calling process happens to be standing in, so 'PowerBI' meant
-    C:\\Git\\PowerBI to one hook process and something else entirely to another, and
+    directory the calling process happens to be standing in, so a bare folder name meant
+    the checkout of that name to one hook process and something else entirely to another, and
     the same stored record then answered two different ways. A non-string value is
     refused for the same reason: _norm(123) produced a path ending in \\123.
     """
@@ -316,7 +317,7 @@ def _norm(path):
     if not text:
         return None
     try:
-        candidate = Path(text).expanduser()
+        candidate = action_class.expand_home(text)
     except (OSError, ValueError):
         return None
     if not candidate.is_absolute():
@@ -489,7 +490,7 @@ def _process_table():
 # ancestor session process is looked at. CLAUDE_IMAGE_PATH overrides it for tests.
 def _claude_image():
     return Path(os.environ.get("CLAUDE_IMAGE_PATH")
-                or os.path.join(os.path.expanduser("~"), ".local", "bin", "claude.exe"))
+                or siteconfig.home() / ".local" / "bin" / "claude.exe")
 
 
 def _image_path(pid):
@@ -779,8 +780,8 @@ def find_for(session=None, cwd=None):
 
     Where the call stands still decides between two runs. One session can own two runs, in
     two repositories, and picking between them on heartbeat freshness was measured handing
-    back the wrong one: a push to Cornerstone master resolved to the session's fresher
-    Power BI record, whose protected list is empty, and the gate allowed a push to a branch
+    back the wrong one: a push to one repository's master resolved to the session's fresher
+    record for another, whose protected list is empty, and the gate allowed a push to a branch
     carrying four blocking policies. So with two open records for the session the one whose
     tree holds the cwd answers, and a cwd in neither is answered with nothing. With one
     record the session alone decides.
@@ -1004,13 +1005,14 @@ def _is_the_repository(repo, worktree):
 def _refuse_the_repository_as_a_worktree(key, repo, worktree):
     r"""Raise when the tree named is the repository, holds it, or sits inside it.
 
-    A git worktree is somewhere else on disk, as C:\Git\.worktrees\<repo>-ab-<n> is.
+    A git worktree is somewhere else on disk, as a .worktrees\<repo>-ab-<n> folder beside
+    the repository is.
     Naming the repository itself, or an ancestor of it, hands the run the main
     checkout, which is the whole defect this field exists to end and it would pass
     every other check. Naming a directory inside the checkout is worse rather than
     milder: it is not a worktree at all, so the run branches and commits in Jon's own
     index, and every call he makes under that subtree spends the run's approvals.
-    Measured: with the tree recorded as C:\Git\PowerBI\_Tooling, an approved
+    Measured: with the tree recorded as a folder inside the main checkout, an approved
     production write typed there came back allowed.
     """
     if not worktree:
@@ -1021,12 +1023,15 @@ def _refuse_the_repository_as_a_worktree(key, repo, worktree):
                          "claimed as a worktree and every check reports clean. Start "
                          "the run with the repository it works against." % (key,))
     if _is_the_repository(repo, worktree):
+        # The example is the usual place beside this repository, so it reads the same on a
+        # machine that keeps its checkouts anywhere.
+        example = Path(str(repo)).parent / ".worktrees" / "<repo>-ab-<n>"
         raise ValueError("%s is the repository AB#%s runs against, or sits inside it, "
                          "or holds it, so recording it as the worktree gives the run "
                          "the main checkout and every call made there matches it. A "
                          "worktree sits outside the repository it was cut from, as "
-                         "C:\\Git\\.worktrees\\<repo>-ab-<n> does."
-                         % (worktree, key))
+                         "%s does."
+                         % (worktree, key, example))
 
 
 def _refuse_a_shared_tree(key, mine):
@@ -1035,8 +1040,8 @@ def _refuse_a_shared_tree(key, mine):
         if str(rec.get("item")) == key:
             continue
         # Containment in either direction, not an exact match. A working tree is one
-        # tree from root to leaf, so a record for C:\Git\PowerBI and a start for
-        # C:\Git\PowerBI\_Tooling are the same tree, and an exact comparison let a
+        # tree from root to leaf, so a record for a checkout and a start for a folder
+        # inside that checkout are the same tree, and an exact comparison let a
         # nested path through and reopened the very failure this check exists for.
         theirs = tree(rec)
         if within(theirs, mine) or within(mine, theirs):
@@ -1053,8 +1058,8 @@ def set_worktree(item, worktree):
 
     start cannot take it, because the record is opened during intake and the worktree
     is cut later, off the default branch, after the gate. Nothing recorded it in
-    between, so records reached build carrying null while the run worked in
-    C:\\Git\\.worktrees\\<repo>-ab-<n>, and tree() then answered with the main
+    between, so records reached build carrying null while the run worked in its
+    .worktrees\\<repo>-ab-<n> folder, and tree() then answered with the main
     checkout. Measured in finished-94275-20260908-220327-923209.json.
 
     Three refusals, the same three start makes. A relative path resolves against

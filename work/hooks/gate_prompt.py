@@ -33,9 +33,32 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 
-import preprod_store  # noqa: E402
-import run_record  # noqa: E402
-from hooks import gate_production as gate  # noqa: E402
+import siteconfig  # noqa: E402
+
+
+def _say(note):
+    """Hand a note to the session: a line Jon sees and the same text for the model."""
+    print(json.dumps({"systemMessage": note,
+                      "hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                             "additionalContext": note}}))
+
+
+def _site_note(error):
+    return ("The work hooks cannot run: %s No typed word was acted on, and the gate refuses "
+            "every tool call it is asked about until then." % siteconfig.repair_message(error))
+
+
+try:
+    import preprod_store  # noqa: E402
+    import run_record  # noqa: E402
+    from hooks import gate_production as gate  # noqa: E402
+except siteconfig.SiteConfigError as _site_error:
+    # Imported by anything else, the error is the importer's to see. Run as the hook, a
+    # damaged site file must not fail the prompt, so the hook says what is wrong and stops.
+    if __name__ != "__main__":
+        raise
+    _say(_site_note(_site_error))
+    sys.exit(0)
 
 APPROVE = {"approve", "approved"}
 PAUSE = {"pause", "paused"}
@@ -145,7 +168,7 @@ def _desk_word(raw, session):
         return ("This session owns the run record for AB#%s, so it is a run and not a "
                 "desk; nothing was recorded. Open the desk in a session with no run, or "
                 "finish the run first." % ", AB#".join(items))
-    root = Path(os.environ.get("DESK_ROOT") or r"C:\Git\desk")
+    root = siteconfig.desk_root()
     try:
         run_record._refuse_real_store(run_record.RECORD_DIR, env_only=True)
         first = args[0]
@@ -489,7 +512,12 @@ def main():
         payload = json.load(sys.stdin)
     except ValueError:
         sys.exit(0)
-    note = handle(payload)
+    try:
+        note = handle(payload)
+    except siteconfig.SiteConfigError as error:
+        # The site file was whole when this module was imported and is not now.
+        _say(_site_note(error))
+        sys.exit(0)
     if note:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",

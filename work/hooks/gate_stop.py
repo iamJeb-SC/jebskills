@@ -25,7 +25,19 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 
-import run_record  # noqa: E402
+import siteconfig  # noqa: E402
+
+try:
+    import run_record  # noqa: E402
+except siteconfig.SiteConfigError as _site_error:
+    # Imported by anything else, the error is the importer's to see. Run as the hook, a
+    # damaged site file must never hold a stop open, so the hook says what is wrong in a
+    # line Jon sees and lets the stop through.
+    if __name__ != "__main__":
+        raise
+    print(json.dumps({"systemMessage": "The work hooks cannot run: %s"
+                      % siteconfig.repair_message(_site_error)}))
+    sys.exit(0)
 
 
 def nag_marker_path(item, session):

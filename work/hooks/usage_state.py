@@ -20,11 +20,20 @@ a write that loses a race is simply skipped and the next refresh writes again.
 import json
 import os
 import re
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
 
-CACHE_DIR = Path.home() / ".claude" / "cache" / "usage"
+# siteconfig sits one folder up, beside the hooks package. Whoever imports this as
+# hooks.usage_state already has that folder on the path; the status line may not.
+_WORK = str(Path(__file__).resolve().parent.parent)
+if _WORK not in sys.path:
+    sys.path.insert(0, _WORK)
+
+import siteconfig  # noqa: E402
+
+CACHE_DIR = siteconfig.claude_dir() / "cache" / "usage"
 
 # A session id becomes a file name, so it has to be a plain token. The harness hands over
 # a UUID; anything with a separator or a dot-dot in it is refused rather than cleaned up.

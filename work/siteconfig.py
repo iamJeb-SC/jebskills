@@ -358,6 +358,26 @@ def unpin():
     return pin()
 
 
+def repair_message(error):
+    """What a hook says about a SiteConfigError: what is wrong, which file, and the way out.
+
+    One wording for every hook, so the production gate's refusal and the note the other
+    hooks leave read as the same fault. The site file is named even when the error is about
+    a pin, and when the home folder cannot be worked out either the file is named by where
+    it sits.
+    """
+    detail = str(error).strip().rstrip(".") or "the site file cannot be trusted"
+    try:
+        where = str(site_file())
+    except SiteConfigError:
+        where = "site.json beside the installed hooks"
+    named = "" if where in detail else " The site file is %s." % (where,)
+    return ("the site config is damaged: %s.%s The gate reads its production hosts and its "
+            "protected paths from that file and will not guess them. Repair the file, or "
+            "rerun the installer, install_hooks.py, which writes it again."
+            % (detail, named))
+
+
 def canvas_shim():
     """The nodeterm canvas shim as a Path, or None when this machine has no canvas.
 
