@@ -1,9 +1,22 @@
+import json
 import sys
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "work"))
+TESTS = Path(__file__).resolve().parent
+WORK = TESTS.parent.parent / "work"
+sys.path.insert(0, str(WORK))
+
+import siteconfig  # noqa: E402
+
+# The pin goes in before any desk or work module is imported, because those modules read
+# the site config into module level constants as they load. The fixture holds the company
+# shaped values and the home folder the suite's literals were written against, so the
+# suite gives the same answers under any user name and from any clone location.
+FIXTURE = json.loads((WORK / "tests" / "site_fixture.json").read_text(encoding="utf-8"))
+siteconfig.pin(site=FIXTURE["site"], home=FIXTURE["home"])
+
 import preprod_store  # noqa: E402
 import run_record  # noqa: E402
 
