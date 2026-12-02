@@ -105,14 +105,18 @@ py -X utf8 -c "import sys; sys.path.insert(0, r'C:\Users\jon.eberly\.claude\hook
 
 ## Housekeeping I own
 
-Changing the enforcement code means reinstalling it. What actually runs is the installed copy at `C:\Users\jon.eberly\.claude\hooks\work`, not the repository checkout, so after any change to `action_class.py`, `run_record.py`, `policy.py`, `readers.py`, `preprod_store.py` or anything under `hooks/`:
+Changing the enforcement code means reinstalling it. What actually runs is the installed copy at `C:\Users\jon.eberly\.claude\hooks\work`, not the repository checkout, so after any change to `siteconfig.py`, `action_class.py`, `run_record.py`, `policy.py`, `readers.py`, `preprod_store.py` or anything under `hooks/`:
 
 ```
-py C:/Git/PowerBI/_Tooling/work/install/install_hooks.py
-py -m pytest C:/Git/PowerBI/_Tooling/work/tests -q
+py C:/Git/jebskills/work/install/install_hooks.py --site C:/Git/PowerBI/_Tooling/jebskills-site
+py -X utf8 -m pytest C:/Git/jebskills/work/tests -q -p no:cacheprovider
 ```
 
 The installer backs up `settings.json` first, appends rather than replacing so the tone lint and both journal hooks keep firing, and prints the path each hook event ends up pointing at. Skipping it has already caused two real failures, once when the settings still pointed at the repository checkout and once when a merge left the repository disagreeing with the hook that was running.
+
+`--site` names the folder that holds the company's `site.json`. The installer writes it to `site.json` beside the installed copy, with an `install` section added that records the folder holding `desk` and `work` and the Python the hooks start with, and copies the rest of that folder to `site` beside it. Every machine and employer value the code uses comes from that file through `siteconfig.py`: the production hosts, the tracker, the catalog, the desk root. On this machine the installer refuses to run with no `--site`, because that would replace the site file with one naming no production hosts. On a machine that has never had a site it runs with no `--site` and writes the `install` section alone, which is the hobby install. `--home <dir>` installs against another home folder, which is how the tests run it. A site file that is there and cannot be read makes the gate deny every call it is asked about until the file is repaired or the installer has written it again.
+
+A change to the gate is accepted on a replay of real commands and not on another review. `tools/corpus_from_transcripts.py <output>` writes the 5,000 most recent distinct shell commands from my session transcripts, and refuses an output path inside a git checkout because the corpus holds host names. `tools/replay.py <corpus> --old <tree> --new <tree> --new-pin tests/site_fixture.json` classifies every command under both trees and prints what got tighter and what got looser, in a session with no run, inside a build-phase run and at a desk.
 
 Worktrees are the other thing to keep an eye on. A run removes its own, but a run that died will not have, so `git worktree list` and `git worktree prune` are worth a look if `C:\Git\.worktrees` starts filling up.
 
@@ -126,6 +130,7 @@ reference/               the rare branches of SKILL.md, one file each, read when
 profiles/fix.md          field list for correcting a named object
 profiles/answer.md       field list for settling a question with no code change
 profiles/build.md        field list for building new objects to a design
+siteconfig.py            the one place machine and employer values come from: the home folder and the installed site.json
 action_class.py          resolves a tool call to a gated action class, or to None
 run_record.py            the per-run record store, and the only writer of run state
 policy.py                measures which branches carry a blocking Azure DevOps policy
@@ -139,7 +144,8 @@ hooks/usage_state.py     per-session context and rate limit figures, written by 
 hooks/usage_guard.py     UserPromptSubmit and PostToolUse: warns at 150K context, each 25K after, 90 percent weekly
 hooks/notify_finished.py Stop: a Windows toast, once, when a run this session owns reaches done
 hooks/show_toast.ps1     the toast itself, launched detached by notify_finished.py
-install/install_hooks.py copies the modules to the installed location and wires seven entries across five events
+install/install_hooks.py copies the modules to the installed location, writes the site file and wires seven entries across five events
+tools/                   corpus_from_transcripts.py and replay.py, the replay a gate change is accepted on
 readers.py               the readers lookup that decides whether a write on sdproddw is prod-write or preprod-write
 preprod_store.py         the pre-production declarations I type in the desk
 tests/                   1320 tests, standard library plus pytest

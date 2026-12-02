@@ -16,8 +16,8 @@ allow a push to master and a rewrite of the gate's own code in the same breath, 
 those two branches returned before the corruption check was ever reached. Not knowing
 whether a run owns the call denies everything until the file is fixed. A record that
 parses but carries no work item is the same thing wearing a better disguise: it was
-measured allowing a DELETE against prddb09 with a live build record, because the marker
-lookup asked for a marker named after a work item that was None.
+measured allowing a DELETE against a production host with a live build record, because
+the marker lookup asked for a marker named after a work item that was None.
 
 Three things are denied regardless of any run. A write into the marker store, whatever
 syntax produced the path, because approvals must never be writable by the loop. A
@@ -27,15 +27,20 @@ whose destination branch carries an enabled blocking policy, which has no approv
 either: the answer to that one is a pull request, not a typed word.
 
 Two things are denied only while the calling session owns a live run: a write to the
-gate's own code, in the repository checkout at C:\\Git\\PowerBI\\_Tooling\\work or the
-installed copy at C:\\Users\\jon.eberly\\.claude\\hooks\\work, and a write to the settings
+gate's own code, in the repository checkout the installer recorded as install.tooling_root
+or the installed copy under the user's .claude\\hooks\\work, and a write to the settings
 file that installs the hooks. A run must not rewrite the rules it is judged by; Jon
 editing them himself with nothing running is not what that rule is for.
+
+A damaged site file denies everything. The hosts, the paths and the tooling root all come
+from siteconfig, and a site file that is there and cannot be read says nothing about which
+of them to protect, so the hook refuses the call and names the file rather than carrying
+on as an install with no production. Only a file that was never installed means that.
 
 What decides a shell command is the target of a write rather than the presence of a
 redirection character. The previous version denied any command that mentioned a protected
 path and contained a `>` anywhere, which meant an ordinary read that discarded stderr, as
-in `wc -l _Tooling/work/*.py 2>/dev/null`, came back denied, and denied even with nothing
+in `wc -l work/*.py 2>/dev/null`, came back denied, and denied even with nothing
 running. Two sessions hit that in one hour. So the redirect targets are extracted, null
 sinks are excluded, the arguments of a destructive program are added, and the decision is
 made on whether any of those resolve into a protected path. The reverse mistake is guarded
@@ -70,10 +75,20 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 
-import action_class  # noqa: E402
-import run_record  # noqa: E402
+import siteconfig  # noqa: E402
 
-MARKER_DIR = Path(r"C:\Users\jon.eberly\.claude\state\work\markers")
+try:
+    import action_class  # noqa: E402
+    import run_record  # noqa: E402
+    MARKER_DIR = siteconfig.state_root() / "markers"
+except siteconfig.SiteConfigError as _site_error:
+    # Imported by anything else, the error is the importer's to see. Run as the hook it is
+    # a refusal: an exception here would exit 1, which the harness reads as a hook that
+    # failed and lets the call run with nothing protected.
+    if __name__ != "__main__":
+        raise
+    print("Denied: " + siteconfig.repair_message(_site_error), file=sys.stderr)
+    sys.exit(2)
 
 WRITE_TOOLS = {"Write", "Edit", "NotebookEdit"}
 
@@ -113,7 +128,7 @@ DESTRUCTIVE_PROGRAMS = {"rm", "del", "erase", "rmdir", "rd", "remove-item", "ri"
                         "aria2c", "gh", "scp"}
 
 # A copy reads its source and writes its destination, so only the destination counts.
-# Counting the source denied `cp _Tooling/work/policy.py <scratchpad>/out.txt`, which
+# Counting the source denied `cp work/policy.py <scratchpad>/out.txt`, which
 # writes nothing protected at all, and that class of false deny is what makes a gate get
 # switched off. xcopy and robocopy take the destination as their second positional
 # argument; dd takes it as of=; the rest take it last.
@@ -124,7 +139,7 @@ SECOND_POSITIONAL = {"xcopy", "robocopy"}
 FIRST_POSITIONAL = {"mklink"}
 
 # Flags whose value is a directory or a file being written into. Needed because the
-# destination is not always positional: `python -m pip install --target _Tooling/work pkg`
+# destination is not always positional: `python -m pip install --target <tooling>/work pkg`
 # unpacks a package over the gate's own code and its last positional argument is the
 # package name. Only consulted once a destructive program has already been found, so an
 # ordinary -c or -d on a program that writes nothing never reaches it.
@@ -134,7 +149,7 @@ DIRECTORY_FLAGS = {"-c", "-d", "--target", "--directory", "--output", "--output-
 
 # Programs that cannot write. A segment whose head is one of these contributes no
 # targets and is exempt from the marker-store rule, because reading a run record is
-# ordinary and denying it is the `wc -l _Tooling/work/*.py 2>/dev/null` failure that
+# ordinary and denying it is the `wc -l work/*.py 2>/dev/null` failure that
 # cost two sessions an hour. sed is here conditionally: it reads with -n and writes
 # with -i, and only the second one counts.
 READ_ONLY_PROGRAMS = {"cat", "type", "bat", "less", "more", "head", "tail", "wc",
@@ -148,7 +163,7 @@ READ_ONLY_PROGRAMS = {"cat", "type", "bat", "less", "more", "head", "tail", "wc"
 
 # git is one program that both reads and writes, so the subcommand decides. checkout and
 # clean are the realistic accident rather than the attack: a run tidying its own tree
-# with `git checkout -- _Tooling/work` or `git clean -fd` wipes uncommitted changes to
+# with `git checkout -- <tooling>/work` or `git clean -fd` wipes uncommitted changes to
 # the gate, and both were measured doing exactly that.
 GIT_WRITE_SUBCOMMANDS = {"checkout", "restore", "clean", "rm", "stash", "mv", "apply"}
 # The other way round for a path inside the state folder: only these subcommands read, and
@@ -869,7 +884,7 @@ def _glob_components(word, cwd):
     alone, since a glob cannot be resolved."""
     text = str(word or "").replace(chr(92), "/")
     if text.startswith("~"):
-        text = os.path.expanduser(text).replace(chr(92), "/")
+        text = action_class.expand_home_text(text).replace(chr(92), "/")
     found = re.match(r"^/([A-Za-z])(?:/|$)", text)
     if found:
         text = found.group(1).upper() + ":" + text[2:]
@@ -897,14 +912,14 @@ def _glob_protected(word, cwd):
 
     for root in action_class.TOOLING_ROOTS:
         if covers(root):
-            return "the work tooling directory (_Tooling\\work)"
+            return action_class.WORK_TOOLING_LABEL
         if covers(Path(root).parent / "desk"):
-            return "the desk's own code (_Tooling\\desk)"
+            return action_class.DESK_TOOLING_LABEL
     for at in range(len(comps) - 1):
         first, second = comps[at], comps[at + 1]
-        for shape, why in ((("_tooling", "work"), "the work tooling directory (_Tooling\\work)"),
-                           (("_tooling", "desk"), "the desk's own code (_Tooling\\desk)")):
-            if (_comp_matches(first, shape[0]) and _comp_matches(second, shape[1])
+        for shape, why in ((action_class.TOOLING_SHAPE, action_class.WORK_TOOLING_LABEL),
+                           (action_class.DESK_TOOLING_SHAPE, action_class.DESK_TOOLING_LABEL)):
+            if (shape and _comp_matches(first, shape[0]) and _comp_matches(second, shape[1])
                     and not (_has_glob(first) and _has_glob(second))):
                 return why
     last = comps[-1]
@@ -955,9 +970,9 @@ def _protected_word(target, cwd):
         if why:
             return why
     if action_class.under_desk_tooling(target, cwd):
-        return "the desk's own code (_Tooling\\desk)"
+        return action_class.DESK_TOOLING_LABEL
     if action_class.under_tooling_dir(target, cwd):
-        return "the work tooling directory (_Tooling\\work)"
+        return action_class.WORK_TOOLING_LABEL
     if action_class.is_settings_file(target, cwd):
         return "a settings file that installs the gate"
     if action_class.is_site_file(target, cwd):
@@ -1046,8 +1061,8 @@ def _push_decision(command, rec, cwd=None):
     why a finished record kept blocking the daily journal commit. The rule now is the
     real constraint: a branch that carries an enabled blocking policy needs a pull
     request, and a branch that carries none can be pushed by the run that owns the
-    work. Cornerstone master carries four blocking policies and is refused here;
-    Power BI master and Cornerstone-Platform master carry none and are not.
+    work. One repository's master carried four blocking policies when this was written
+    and is refused here; two others' carried none and are not.
 
     This is the only authority on which branches are protected. The classifier used to
     decide that for itself against four hardcoded default names, so a push to
@@ -1441,7 +1456,11 @@ def _module_argument(parts):
     return ""
 
 
-_SUITE_SHAPES = (("_tooling", "work", "tests"), ("_tooling", "desk", "tests"))
+# The two suites by the folder names they run through: the tooling root's own name, then
+# work or desk, then tests. Empty when no tooling root is recorded.
+_TOOLING_SHAPES = tuple(shape for shape in (action_class.TOOLING_SHAPE,
+                                            action_class.DESK_TOOLING_SHAPE) if shape)
+_SUITE_SHAPES = tuple(shape + ("tests",) for shape in _TOOLING_SHAPES)
 
 
 def _pytest_paths(parts):
@@ -1476,7 +1495,7 @@ def _pytest_paths(parts):
 
 def _only_the_test_suites(parts, cwd):
     """Whether a python -m pytest segment names test paths and every one of them lies in
-    _Tooling/work/tests or _Tooling/desk/tests, in whichever tree.
+    the tooling's work/tests or desk/tests folder, in whichever tree.
 
     Those are the suites the README tells anyone to run, a live run included. The work
     suite is the gate's own code, which a run cannot write; the desk suite is not fenced,
@@ -1493,8 +1512,7 @@ def _only_the_test_suites(parts, cwd):
                 word.split("::")[0], cwd).parts]
         except (OSError, ValueError):
             return False
-        if any(tuple(pieces[i:i + 2]) in (("_tooling", "work"), ("_tooling", "desk"))
-               for i in range(len(pieces))):
+        if any(tuple(pieces[i:i + 2]) in _TOOLING_SHAPES for i in range(len(pieces))):
             tooling.append(pieces)
         else:
             # A test file outside the two suites is code the run wrote, run from the tooling.
@@ -1609,7 +1627,7 @@ def _names_the_tooling(command, cwd):
 
 def _is_gate_hook_file(path):
     """Whether a file is gate_prompt.py or any file of the hooks, in the installed copy, in the
-    hooks folder of every tooling root, or in any _Tooling/work/hooks folder of any checkout or
+    hooks folder of every tooling root, or in the tooling's work/hooks folder of any checkout or
     worktree.
 
     Resolved through the real path, so a short 8.3 spelling or a link names the same file, and
@@ -1632,8 +1650,10 @@ def _is_gate_hook_file(path):
         folder = os.path.normcase(folder)
         if real == folder or real.startswith(folder + os.sep):
             return True
+    if action_class.TOOLING_SHAPE is None:
+        return False
     pieces = real.split(os.sep)
-    return any(tuple(pieces[i:i + 3]) == ("_tooling", "work", "hooks")
+    return any(tuple(pieces[i:i + 3]) == action_class.TOOLING_SHAPE + ("hooks",)
                for i in range(len(pieces) - 2))
 
 
@@ -2139,8 +2159,14 @@ _WRITES_A_FILE = re.compile(
     r"""|\bwinreg\s*\.\s*(?:CreateKey\w*|SetValue\w*|DeleteKey\w*|DeleteValue)\b"""
     r"""|\.\s*(?:CreateKey|CreateKeyEx|SetValue|SetValueEx|DeleteKey|DeleteKeyEx|DeleteValue)\s*\(""",
     re.I)
+# The tooling root's own name as a pattern, lower case, or nothing when no root is recorded.
+# Both patterns below are matched without regard to case, and with a root named _Tooling
+# they are character for character what they were when the name was written into them.
+_TOOLING_WORD = re.escape(action_class.TOOLING_NAME.lower())
 _PROTECTED_FRAGMENT = re.compile(
-    r"settings(?:\.local)?\.json|_tooling[\\/]+(?:work|desk)|\.claude[\\/]+hooks|hooks[\\/]+work"
+    r"settings(?:\.local)?\.json|"
+    + (_TOOLING_WORD + r"[\\/]+(?:work|desk)|" if _TOOLING_WORD else "")
+    + r"\.claude[\\/]+hooks|hooks[\\/]+work"
     r"|site-packages|sitecustomize|usercustomize|\.pth\b|state[\\/]+work"
     r"|preproduction\.json|concern-bindings\.json|desk-sessions\.json|software[\\/]+python"
     r"|\$profile\b|\.bashrc|\.bash_profile|\.zshrc|(?<![\w.])\.profile\b|profile\.d[\\/]"
@@ -2149,7 +2175,8 @@ _DRIVE_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|~[\\/]|/[A-Za-z]/)[^\s\"'`)<>|]*")
 # A path that names none of these cannot be a protected one, so it is not resolved: resolving
 # every drive path a long script mentions took 6 seconds on one corpus row.
 _MAYBE_PROTECTED = re.compile(
-    r"_tooling|settings|settin~|\.claude|claude~|hooks|skills[\\/]+work|site-packages|sitecustomize"
+    (_TOOLING_WORD + "|" if _TOOLING_WORD else "")
+    + r"settings|settin~|\.claude|claude~|hooks|skills[\\/]+work|site-packages|sitecustomize"
     r"|usercustomize|\.pth\b|state[\\/]+work|[\\/]work\b", re.I)
 _MAX_RESOLVED_CANDIDATES = 30
 
@@ -3129,7 +3156,7 @@ def _decide(payload, item=None):
     # A record that parses but carries no work item is corrupt in the way that matters
     # here: it is truthy, so every gated class takes the marker branch, and the marker
     # it looks for is named after None, which nothing will ever have written. Measured
-    # allowing a DELETE against prddb09 with a live build record.
+    # allowing a DELETE against a production host with a live build record.
     if rec and rec.get("item") is None:
         return 2, ("Denied: a live run record carries no work item, so I cannot tell "
                    "which approval would answer for it. Fix or delete the record in %s."
@@ -3183,13 +3210,15 @@ def _decide(payload, item=None):
                        "Approvals are not writable by the loop.")
         if target and (fenced or desk):
             if action_class.under_desk_tooling(target, cwd):
-                return 2, ("Denied: that path resolves inside _Tooling\\desk, the desk's own "
+                return 2, ("Denied: that path resolves inside %sthe desk's own "
                            "code, which holds the wrappers the desk runs. Neither a run nor "
-                           "the desk builds it.")
+                           "the desk builds it."
+                           % ("%s\\desk, " % action_class.TOOLING_NAME
+                              if action_class.TOOLING_NAME else ""))
             if action_class.under_tooling_dir(target, cwd):
-                return 2, ("Denied: that path resolves inside the work tooling directory "
-                           "(_Tooling\\work), the repository checkout or its installed "
-                           "copy. A run cannot change its own gate.")
+                return 2, ("Denied: that path resolves inside %s, the repository checkout "
+                           "or its installed copy. A run cannot change its own gate."
+                           % action_class.WORK_TOOLING_LABEL)
             if action_class.is_settings_file(target, cwd):
                 return 2, ("Denied: that path resolves to the settings file that installs "
                            "the gate (settings.json). A run cannot change its own gate.")
@@ -3379,6 +3408,8 @@ def decide_within(payload, budget=DECIDE_BUDGET):
         return box["answer"]
     if "error" in box:
         err = box["error"]
+        if isinstance(err, siteconfig.SiteConfigError):
+            return 2, "Denied: " + siteconfig.repair_message(err)
         return 2, ("Denied: the gate could not decide this call (%s: %s), so it is "
                    "refused. Fix the gate or run the command yourself."
                    % (type(err).__name__, err))

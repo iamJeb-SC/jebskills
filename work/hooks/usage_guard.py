@@ -50,7 +50,16 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 
-from hooks import usage_state  # noqa: E402
+import siteconfig  # noqa: E402
+
+try:
+    from hooks import usage_state  # noqa: E402
+except siteconfig.SiteConfigError:
+    # Only a pin that cannot be read gets here, since the cache folder hangs off the home
+    # folder and nothing else. Run as the hook it stays silent, as it does on any error.
+    if __name__ != "__main__":
+        raise
+    sys.exit(0)
 
 CONTEXT_THRESHOLD = 150_000
 CONTEXT_STEP = 25_000
@@ -199,10 +208,60 @@ def _percent(value):
     return ("%d" % value) if float(value).is_integer() else ("%.1f" % value)
 
 
+def site_warning(payload):
+    """A hook output saying the site file is damaged, once per session, or None.
+
+    This hook reads nothing from the site file, so a damaged one does not stop it. It still
+    says so, because it is one of the two hooks whose output Jon sees on every prompt, and
+    the fault is the same one the production gate is refusing tool calls for. Once per
+    session, claimed the way a usage warning is, so it does not repeat after every tool
+    call. Inside a subagent it says nothing, like the rest of this hook.
+    """
+    if not isinstance(payload, dict) or payload.get("agent_id"):
+        return None
+    try:
+        siteconfig.load()
+        return None
+    except siteconfig.SiteConfigError as error:
+        note = "The work hooks cannot run: %s" % siteconfig.repair_message(error)
+    session = payload.get("session_id")
+    if not usage_state.safe_session(session) or not _claim(session, "site-damaged"):
+        return None
+    out = {"systemMessage": note}
+    event = payload.get("hook_event_name") or "UserPromptSubmit"
+    if event in EVENTS:
+        out["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": note}
+    return out
+
+
+def _merged(first, second):
+    """Two hook outputs as one, since the hook prints a single JSON document."""
+    if not first or not second:
+        return first or second
+    out = {"systemMessage": "%s %s" % (first["systemMessage"], second["systemMessage"])}
+    specific = [o["hookSpecificOutput"] for o in (first, second) if "hookSpecificOutput" in o]
+    if specific:
+        out["hookSpecificOutput"] = {
+            "hookEventName": specific[0]["hookEventName"],
+            "additionalContext": " ".join(s["additionalContext"] for s in specific)}
+    return out
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
+    except Exception:
+        sys.exit(0)
+    out = None
+    try:
         out = decide(payload)
+    except Exception:
+        pass
+    try:
+        out = _merged(out, site_warning(payload))
+    except Exception:
+        pass
+    try:
         if out:
             print(json.dumps(out))
     except Exception:

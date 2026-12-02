@@ -1540,6 +1540,9 @@ def _probe(tmp_path, env):
         "    print('ALLOW')\n"
         "except RuntimeError:\n"
         "    print('REFUSE')\n", encoding="utf-8")
+    # The child is not pytest, so the suite's pin does not reach it. Its home is moved
+    # under tmp_path, so the site config it reads is never the real one.
+    env = dict(env, USERPROFILE=str(tmp_path / "home"), HOME=str(tmp_path / "home"))
     out = subprocess.run([sys.executable, str(probe),
                           str(Path(run_record.__file__).parent), str(tmp_path)],
                          capture_output=True, text=True, env=env)

@@ -23,7 +23,19 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 
-import run_record  # noqa: E402
+import siteconfig  # noqa: E402
+
+try:
+    import run_record  # noqa: E402
+except siteconfig.SiteConfigError as _site_error:
+    # Imported by anything else, the error is the importer's to see. Run as the hook, a
+    # damaged site file must not fail a session end. Nothing is swept, and the reason goes
+    # to stderr, which is all a SessionEnd hook has.
+    if __name__ != "__main__":
+        raise
+    print("The work hooks cannot run: %s Nothing was swept."
+          % siteconfig.repair_message(_site_error), file=sys.stderr)
+    sys.exit(0)
 
 
 def _writing_the_live_store_is_deliberate():

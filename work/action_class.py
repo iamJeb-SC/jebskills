@@ -8,17 +8,18 @@ hands an opaque payload to a shell is denied on that basis alone rather than ins
 
 A command is split into segments and every segment is classified, because deciding the
 whole string from the first program recognised let one leading read disarm everything
-after it. On 2026-09-02 `sf org display && sqlcmd -S prddb09 -Q "DELETE FROM dbo.T"`
-classified as nothing at all and ran with a live build record. The strictest class any
+after it. On 2026-09-02 `sf org display && sqlcmd -S <production host> -Q "DELETE FROM
+dbo.T"` classified as nothing at all and ran with a live build record. The strictest class any
 segment produces is now the answer, and salesforce-write and default-branch-push, the
 two that have no approval word, win over anything weaker in the same command.
 
 One thing this does not recognise is a production host reached by any spelling that is
 not on the host list. An IP address is the obvious case, and a CNAME or any other
 internal alias is the same hole: a connection string carrying a name that resolves to
-prddb09 or sdproddw without saying so classifies as nothing and is allowed. The list is
+a production host without saying so classifies as nothing and is allowed. The list is
 a list of names and cannot be anything else without a resolver, so this is a disclosed
-limit rather than an oversight, and it is wider than the IP case alone.
+limit rather than an oversight, and it is wider than the IP case alone. The list itself
+is production.hosts in the site file, and an install with no site file has none.
 
 The other disclosed limit is a mutation this cannot see. The verb list plus the sp_ and
 usp_ prefixes cover the spellings in use here, and a stored procedure called through
@@ -37,6 +38,8 @@ import subprocess
 import time
 from datetime import date
 from pathlib import Path
+
+import siteconfig
 
 try:
     import readers
@@ -58,23 +61,60 @@ CLASS_PRECEDENCE = ("salesforce-write", "default-branch-push", "prod-write", "gr
                     "azure-mutate", "workspace-publish", "outbound-message", "mcp-write",
                     "preprod-write")
 
-MARKER_STORE = Path(r"C:\Users\jon.eberly\.claude\state\work")
+MARKER_STORE = siteconfig.state_root()
+# The folder that holds desk and work in the checkout, as the installer recorded it, or
+# None on a machine where nothing recorded one. TOOLING_NAME is its last component as it
+# is spelled on disk, which is what a copy of the tooling in any other checkout or
+# worktree is recognised by.
+TOOLING_SOURCE = siteconfig.get("install.tooling_root") or None
+TOOLING_NAME = Path(TOOLING_SOURCE).name if TOOLING_SOURCE else ""
 # Both the repository checkout, which is the source of truth, and the copy
 # installed outside any git working tree, which is what the hooks actually
 # run from once installed, are the gate's own code and are protected the
 # same way: a branch switch in the repository must not change what a live
 # session enforces, and a session must not be able to edit either copy of
-# the rules it is judged by.
-TOOLING_ROOTS = (
-    Path(r"C:\Git\PowerBI\_Tooling\work"),
-    Path(r"C:\Users\jon.eberly\.claude\hooks\work"),
-)
-SETTINGS_FILE = Path(r"C:\Users\jon.eberly\.claude\settings.json")
+# the rules it is judged by. With no tooling root recorded only the installed
+# copy is known by its path.
+TOOLING_ROOTS = tuple(
+    ([Path(TOOLING_SOURCE) / "work"] if TOOLING_SOURCE else [])
+    + [siteconfig.installed_root()])
+SETTINGS_FILE = siteconfig.settings_file()
+# How a denial names the two tooling folders, with the folder's own name when there is one.
+WORK_TOOLING_LABEL = ("the work tooling directory (%s\\work)" % TOOLING_NAME if TOOLING_NAME
+                      else "the work tooling directory")
+DESK_TOOLING_LABEL = ("the desk's own code (%s\\desk)" % TOOLING_NAME if TOOLING_NAME
+                      else "the desk's own code")
+
+
+def _lowered(values):
+    """Site values as lower case text, with anything empty left out."""
+    return tuple(str(value).strip().lower() for value in values or () if str(value).strip())
 
 AZ_READ_VERBS = {"show", "list", "get", "get-access-token", "query", "check-name"}
 GRANT_HEADS = (("role", "assignment"), ("ad", "app"), ("ad", "sp"), ("identity",))
 OPAQUE = re.compile(r"\b(base64|frombase64string|iex|invoke-expression|eval)\b", re.I)
-PROD_HOSTS = ("prddb09", "sdproddw", "aqprodintegrations", "prdsql")
+# The production hosts, from the site file. An install with none has no production to
+# guard, so no command classes as a write to one because of a host it names.
+PROD_HOSTS = _lowered(siteconfig.get("production.hosts", []))
+# The hosts where a write can be shown to be pre-production, and the database each one is
+# asked about. A host with no database named for it is taken to hold one of its own name.
+PREPROD_HOSTS = _lowered(siteconfig.get("production.preprod_hosts", []))
+
+
+def _preprod_databases():
+    named = siteconfig.get("production.preprod_databases", {})
+    if not isinstance(named, dict) or not all(isinstance(v, str) for v in named.values()):
+        # Not a key siteconfig checks, so it is checked here, and a wrong one is refused the
+        # way any other damaged site is and never read as an install with no databases.
+        raise siteconfig.SiteConfigError(
+            "the site file %s: production.preprod_databases must be an object of strings"
+            % (siteconfig.site_file(),))
+    named = {str(host).strip().lower(): name.strip().lower()
+             for host, name in named.items() if name.strip()}
+    return {host: named.get(host, host) for host in PREPROD_HOSTS}
+
+
+PREPROD_DATABASES = _preprod_databases()
 
 SF_HEADS = {"sf", "sfdx"}
 
@@ -140,13 +180,13 @@ SF_WRITE_VERBS = {"create", "update", "delete", "upsert", "import", "deploy", "p
 # The mutation words that make a command against a production host a write. exec,
 # execute, sp_ and usp_ are here because a word boundary never fires inside an
 # underscore-joined identifier, so `EXEC dbo.usp_DeleteAll` matched none of the plain
-# verbs and was allowed against prddb09. bcp writes rows in its `in` direction and the
-# direction is a positional argument rather than a flag, so the program itself counts.
-# StoredProcedure is here because a script can call one through CommandType and never
-# say EXEC at all, which a falsifier reached on 2026-09-03 with the ordinary ADO.NET
-# shape $cmd.CommandType = 'StoredProcedure' against sdproddw. The prefixes carry a
+# verbs and was allowed against a production host. bcp writes rows in its `in` direction
+# and the direction is a positional argument rather than a flag, so the program itself
+# counts. StoredProcedure is here because a script can call one through CommandType and
+# never say EXEC at all, which a falsifier reached on 2026-09-03 with the ordinary ADO.NET
+# shape $cmd.CommandType = 'StoredProcedure' against the warehouse. The prefixes carry a
 # negative lookbehind rather than sitting bare, because a bare sp_ matched inside
-# resp_code and turned `SELECT resp_code FROM dbo.Health` against prddb09 into a write.
+# resp_code and turned `SELECT resp_code FROM dbo.Health` against production into a write.
 PROD_MUTATION = re.compile(
     r"\b(insert|update|delete|drop|alter|create|truncate|merge|exec|execute|bcp"
     r"|storedprocedure)\b"
@@ -159,10 +199,10 @@ SQL_QUERY_FLAGS = {"-q", "-query"}
 
 # The file types a command can hand to an interpreter, which is the hole this whole
 # block exists to close. Measured on 2026-09-03: a run deployed a stored procedure to
-# sdproddw and then ran cust.usp_RunAll against it, and the gate saw neither, because
-# `.\Deploy-CustSchema.ps1 -File 03_purchase_procedures.sql` and `& 'RunAll-94265.ps1'`
-# carry no host and no verb on the command line. Both scripts name sdproddw inside
-# themselves. Every check above reads the command; a script is where the command
+# the warehouse and then ran a procedure in its protected schema, and the gate saw
+# neither, because `.\Deploy-Schema.ps1 -File 03_purchase_procedures.sql` and
+# `& 'RunAll-94265.ps1'` carry no host and no verb on the command line. Both scripts name
+# the host inside themselves. Every check above reads the command; a script is where the command
 # actually lives, so the script has to be read too.
 SCRIPT_SUFFIXES = ("ps1", "psm1", "py", "sql", "cmd", "bat", "sh", "mjs", "js")
 SCRIPT_REF = re.compile(r"[^\s'\";|&<>]+\.(?:%s)\b" % "|".join(SCRIPT_SUFFIXES), re.I)
@@ -714,7 +754,7 @@ def segment_head(tokens):
 def _sql_query_text(parts):
     """The query text a SQL client was handed, or None when it was handed none.
 
-    None is the answer for `sqlcmd -S prddb09 -i migrate.sql`, and it has to stay
+    None is the answer for `sqlcmd -S <host> -i migrate.sql`, and it has to stay
     distinguishable from an empty query: a script file is content the gate cannot read,
     so there is nothing in the command that could show it only reads.
     """
@@ -724,11 +764,13 @@ def _sql_query_text(parts):
     return None
 
 
-# The one list in here that is Jon's rather than measured. A schema named here is
-# production on that host whatever the catalog says about its readers, because the catalog
-# only sees report queries and these hold data other things depend on. cust on the
-# warehouse is the one so far.
-ALWAYS_PRODUCTION = {"sdproddw": ("cust",)}
+# The one list in here that is Jon's rather than measured, production.always in the site
+# file. A schema named there is production on that host whatever the catalog says about its
+# readers, because the catalog only sees report queries and these hold data other things
+# depend on. An install with no site file names none.
+ALWAYS_PRODUCTION = {
+    str(host).strip().lower(): _lowered(schemas)
+    for host, schemas in (siteconfig.get("production.always", {}) or {}).items()}
 
 # What the classifier knows about the call it is working on: the concern of the owning
 # run, the working directory a relative -i file resolves against, and the entries a
@@ -775,7 +817,25 @@ _UNCOVERED = (
     re.compile(r"\b(?:deny|revoke|grant)\b", re.I),
     re.compile(r"\b(?:switch|writetext|updatetext|dbcc)\b", re.I),
 )
-_USE_OTHER = re.compile(r"\buse\s+\[?\"?(?!sdproddw\b)\w", re.I)
+# The databases the pre-production hosts are asked about. A statement that names or moves
+# to any other database is not covered.
+_HOME_DATABASES = tuple(sorted(set(PREPROD_DATABASES.values())))
+
+
+@functools.lru_cache(maxsize=None)
+def _use_other(databases):
+    """The pattern for a USE that leaves the given databases. Under one database it is
+    \\buse\\s+\\[?\\"?(?!<name>\\b)\\w, and with none every USE leaves."""
+    if not databases:
+        keep = ""
+    elif len(databases) == 1:
+        keep = "(?!%s\\b)" % re.escape(databases[0])
+    else:
+        keep = "(?!(?:%s)\\b)" % "|".join(re.escape(name) for name in databases)
+    return re.compile(r"\buse\s+\[?\"?" + keep + r"\w", re.I)
+
+
+_USE_OTHER = _use_other(_HOME_DATABASES)
 _DB_FLAG = re.compile(
     r"(?<!\S)(?:--database-name|--database|-database|-d)(?:\s*=\s*|\s+|(?=\w))[\[\"']*([^\s\"'\]]+)", re.I)
 _DB_KEY = re.compile(r"\b(?:initial\s+catalog|database|sqlcmddbname)\s*=\s*[\[\"']*([^;\s\"'\]]+)", re.I)
@@ -831,7 +891,7 @@ def _update_statement(text, start):
     return outer_from, reads
 
 
-def mutated_objects(text):
+def mutated_objects(text, databases=None):
     """(objects, covered), the (schema, object) pairs a SQL text mutates.
 
     covered is False when this cannot say the whole text is accounted for, and the caller
@@ -840,14 +900,19 @@ def mutated_objects(text):
     a bare sp_ name, CommandType = StoredProcedure), any mention of a schema on
     ALWAYS_PRODUCTION, an INTO the insert and merge forms did not consume (SELECT INTO),
     enabling or disabling a trigger, a permission change, a partition SWITCH, WRITETEXT,
-    UPDATETEXT or DBCC, a USE or a -d that leaves sdproddw, a name from another database,
-    a name followed by a comma, a dot or a comment (a comma list, a double dot, a comment
-    inside the name), sys.sp_executesql, an UPDATE whose target is TOP or that has an outer
-    FROM (the alias form), and a mutation aimed at a CTE name. A one part name takes the
-    schema dbo. An UPDATE with a subquery reads objects too, and those come back as objects
-    so they are looked up with the target.
+    UPDATETEXT or DBCC, a USE or a -d that leaves the home database, a name from another
+    database, a name followed by a comma, a dot or a comment (a comma list, a double dot, a
+    comment inside the name), sys.sp_executesql, an UPDATE whose target is TOP or that has
+    an outer FROM (the alias form), and a mutation aimed at a CTE name. A one part name
+    takes the schema dbo. An UPDATE with a subquery reads objects too, and those come back
+    as objects so they are looked up with the target.
+
+    databases is the home database, the one the host being written to is asked about. It
+    defaults to the database of every pre-production host the site names.
     """
     text = str(text or "")
+    home = _HOME_DATABASES if databases is None else tuple(databases)
+    use_other = _USE_OTHER if databases is None else _use_other(home)
     objects, covered = [], True
     # The when-clauses of a MERGE are taken out of its own statement only, from the MERGE
     # keyword to the terminating semicolon or the end of the text, so a later statement that
@@ -864,7 +929,7 @@ def mutated_objects(text):
             pair = _schema_and_object(match.group(1))
             if pair not in objects:
                 objects.append(pair)
-            if len(parts) == 3 and parts[0] != "sdproddw":
+            if len(parts) == 3 and parts[0] not in home:
                 covered = False
             if any("." in part for part in parts):
                 covered = False
@@ -883,9 +948,9 @@ def mutated_objects(text):
             covered = False
     if re.search(r"\binto\b", rest, re.I) or any(q.search(text) for q in _UNCOVERED):
         covered = False
-    if _USE_OTHER.search(text) or _SQLCMD_DIRECTIVE.search(text) or _SUBSTITUTION.search(text):
+    if use_other.search(text) or _SQLCMD_DIRECTIVE.search(text) or _SUBSTITUTION.search(text):
         covered = False
-    if any(m.group(1).lower() != "sdproddw"
+    if any(m.group(1).lower() not in home
            for m in list(_DB_FLAG.finditer(text)) + list(_DB_KEY.finditer(text))):
         covered = False
     ctes = {m.group(1).lower() for m in _CTE_NAME.finditer(text)}
@@ -953,8 +1018,9 @@ def _decide_prod_write(text):
 
     Fails closed to prod-write on every doubt: more than the one host the catalog covers,
     no object that can be named, or any object that is not shown to have no report-facing
-    reader. Only sdproddw is ever relaxed, and cust never is. A call with no run behind it
-    pays for no lookup, since nothing is being gated for it.
+    reader. Only a host on PREPROD_HOSTS is ever relaxed, and a schema ALWAYS_PRODUCTION
+    names for it never is. A call with no run behind it pays for no lookup, since nothing is
+    being gated for it.
 
     EXEC of a procedure is measured through what the procedure touches. The catalog's
     dependency edges give the tables, views and procedures it references, and every one of
@@ -965,21 +1031,25 @@ def _decide_prod_write(text):
         return "prod-write"
     lowered = text.lower()
     hosts = [h for h in PROD_HOSTS if h in lowered]
-    if hosts != ["sdproddw"]:
+    if len(hosts) != 1 or hosts[0] not in PREPROD_HOSTS:
         return "prod-write"
-    objects, covered = mutated_objects(lowered)
+    host = hosts[0]
+    database = PREPROD_DATABASES[host]
+    if any(name != database for name in _CTX.get("db_env_names") or ()):
+        return "prod-write"
+    objects, covered = mutated_objects(lowered, (database,))
     if not objects or not covered:
         return "prod-write"
     execs = exec_targets(lowered)
     targets = []
     for pair in objects:
         if pair in execs:
-            refs = readers.referenced("sdproddw", pair[0], pair[1]) if readers else None
+            refs = readers.referenced(host, pair[0], pair[1]) if readers else None
             if refs is None:
                 return "prod-write"
             for ref in refs:
-                if readers.is_procedure("sdproddw", ref[0], ref[1]):
-                    _record_lookup("sdproddw", ref[0], ref[1], {
+                if readers.is_procedure(host, ref[0], ref[1]):
+                    _record_lookup(host, ref[0], ref[1], {
                         "verdict": "unmeasured",
                         "reason": "nested procedure, writes unknown"})
                     return "prod-write"
@@ -989,21 +1059,21 @@ def _decide_prod_write(text):
             targets.append((pair, False))
     entries = []
     for (schema, name), no_edges in targets:
-        if schema in ALWAYS_PRODUCTION["sdproddw"]:
+        if schema in ALWAYS_PRODUCTION.get(host, ()):
             return "prod-write"
         if no_edges:
             found = {"verdict": "unmeasured", "ran": False,
                      "reason": "procedure with no dependency edges in the catalog"}
-            _record_lookup("sdproddw", schema, name, found)
+            _record_lookup(host, schema, name, found)
         else:
-            found = _readers_verdict("sdproddw", schema, name)
+            found = _readers_verdict(host, schema, name)
         verdict = found.get("verdict")
         if verdict == "none":
-            entries.append({"host": "sdproddw", "schema": schema, "object": name,
+            entries.append({"host": host, "schema": schema, "object": name,
                             "reason": found.get("reason") or "no report-facing reader"})
         elif (verdict == "unmeasured" and found.get("ran") is True
-              and _preproduction_declared(_CTX["concern"], "sdproddw", schema)):
-            entries.append({"host": "sdproddw", "schema": schema, "object": name,
+              and _preproduction_declared(_CTX["concern"], host, schema)):
+            entries.append({"host": host, "schema": schema, "object": name,
                             "reason": "declared pre-production by concern %s; %s"
                             % (_CTX["concern"], found.get("reason") or "unmeasured")})
         else:
@@ -1978,7 +2048,8 @@ def _classify_tool(tool, tool_input, cwd=""):
         return "azure-mutate"
 
     command = command.replace("\x00", "")
-    _CTX["db_env"] = any(m.group(1).lower() != "sdproddw" for m in _DB_ENV.finditer(command))
+    _CTX["db_env_names"] = [m.group(1).lower() for m in _DB_ENV.finditer(command)]
+    _CTX["db_env"] = any(name not in _HOME_DATABASES for name in _CTX["db_env_names"])
     found = set()
     variables = script_variables(command)
     command_vars = command_word_variables(command)
@@ -2385,7 +2456,7 @@ def non_stdlib_imports(program):
 
 
 _MAX_OPERAND_FILES = 16
-_INSTALLED_COPY = Path(r"C:\Users\jon.eberly\.claude\hooks\work")
+_INSTALLED_COPY = siteconfig.installed_root()
 
 
 def _is_gate_module(path):
@@ -2814,8 +2885,8 @@ def _classify_across_an_ampersand(ordered, index, cwd):
 def _unc_to_drive(path_text):
     """An administrative share or an extended-length path rewritten as a drive path.
 
-    \\\\localhost\\C$\\Users\\... and \\\\?\\C:\\Users\\... are the same file as
-    C:\\Users\\..., and both were measured reaching the marker store past a check that
+    A path under \\\\localhost\\C$ and one under \\\\?\\C: are the same file as the plain
+    drive path, and both were measured reaching the marker store past a check that
     compared against the drive spelling only.
     """
     text = str(path_text or "")
@@ -2884,12 +2955,35 @@ def _resolve_against(path_text, cwd):
                        lambda: _resolve_against_uncached(path_text, cwd))
 
 
+def expand_home(path):
+    """Path.expanduser, with a leading ~ answered by siteconfig.home().
+
+    The home folder is asked of siteconfig so that the gate and its paths agree on one
+    home: the installed root, the state store and the settings file are all worked out
+    from that same answer. Outside a test it is Path.home(), which is what expanduser
+    uses. A ~name for another user is still expanduser's to answer.
+    """
+    path = Path(path)
+    parts = path.parts
+    if parts and parts[0] == "~":
+        return siteconfig.home().joinpath(*parts[1:])
+    return path.expanduser()
+
+
+def expand_home_text(text):
+    """os.path.expanduser for a word that is not a Path yet, on the same rule as expand_home."""
+    text = str(text)
+    if text == "~" or text[:2] in ("~/", "~\\"):
+        return str(siteconfig.home()) + text[1:]
+    return os.path.expanduser(text)
+
+
 def _resolve_against_uncached(path_text, cwd):
     """A path made absolute and resolved, with ~ and the UNC spellings normalised first.
 
-    expanduser is not decoration. Git Bash expands ~ for real, so `echo x >
+    Expanding ~ is not decoration. Git Bash expands ~ for real, so `echo x >
     ~/.claude/settings.json` wrote the settings file that installs this gate while every
-    check here compared a literal ~ against C:\\Users\\jon.eberly and found no match.
+    check here compared a literal ~ against the home folder and found no match.
     run_record._norm already expanded it; this did not, and the two disagreeing is what
     left the hole.
     """
@@ -2898,9 +2992,9 @@ def _resolve_against_uncached(path_text, cwd):
         # a share, 22 seconds for dev.azure.com, against a 30 second budget.
         return REMOTE_TARGET
     try:
-        candidate = Path(_unc_to_drive(path_text)).expanduser()
+        candidate = expand_home(_unc_to_drive(path_text))
         if not candidate.is_absolute():
-            candidate = Path(str(cwd or "")).expanduser() / candidate
+            candidate = expand_home(str(cwd or "")) / candidate
         return candidate.resolve()
     except RuntimeError as exc:
         # ~name for a user that does not exist raises this; it is a path that cannot be told.
@@ -2946,7 +3040,11 @@ def names_marker_store(path_text, cwd):
     return _under_any(path_text, cwd, (MARKER_STORE,), on_error=False)
 
 
-TOOLING_SHAPE = ("_tooling", "work")
+# The pair of folder names the tooling is known by in any checkout: the tooling root's own
+# name, lower case, and then work or desk. Both are None when no tooling root is recorded,
+# and then only the exact roots are protected by path.
+TOOLING_SHAPE = (TOOLING_NAME.lower(), "work") if TOOLING_NAME else None
+DESK_TOOLING_SHAPE = (TOOLING_NAME.lower(), "desk") if TOOLING_NAME else None
 
 
 def is_gate_source(path, worktree=None):
@@ -2955,13 +3053,13 @@ def is_gate_source(path, worktree=None):
     The gate's source and tests quote production hosts and mutation words as evidence, so
     reading them as a deploy asked for an approval to run the gate's own test file. The skip
     is for the configured tooling roots, the checkout and the installed copy, and for the
-    _Tooling/work folder of the run's own worktree. It is not for any path that merely looks
-    like _Tooling/work, which a run could build anywhere to hide a script.
+    tooling's work folder in the run's own worktree. It is not for any path that merely looks
+    like that folder, which a run could build anywhere to hide a script.
     """
     if _under_any(str(path), "", TOOLING_ROOTS, on_error=False):
         return True
-    if worktree and _under_any(str(path), "", (Path(worktree) / "_Tooling" / "work",),
-                               on_error=False):
+    if worktree and TOOLING_NAME and _under_any(
+            str(path), "", (Path(worktree) / TOOLING_NAME / "work",), on_error=False):
         # The run's own copy is exempt only while it is the committed one. A file the run
         # has edited, or created and not committed, is exactly what the scan is for.
         return _unchanged_in_git(worktree, path)
@@ -2991,9 +3089,9 @@ def under_tooling_dir(path_text, cwd):
 
     The two absolute roots cover the main checkout and the installed copy, but a run
     now works in its own git worktree, which holds another complete copy of
-    _Tooling\\work at a path nobody can enumerate in advance. So the resolved path is
-    also matched on its shape: any path running through a _tooling\\work pair of
-    segments is this tooling, in whichever tree it sits.
+    the tooling at a path nobody can enumerate in advance. So the resolved path is
+    also matched on its shape: any path running through the tooling root's own name
+    followed by work is this tooling, in whichever tree it sits.
     """
     if _under_any(path_text, cwd, TOOLING_ROOTS):
         return True
@@ -3001,6 +3099,8 @@ def under_tooling_dir(path_text, cwd):
         parts = [p.lower() for p in _resolve_against(path_text, cwd).parts]
     except (OSError, ValueError):
         return True
+    if TOOLING_SHAPE is None:
+        return False
     for i in range(len(parts) - 1):
         if tuple(parts[i:i + 2]) == TOOLING_SHAPE:
             return True
@@ -3028,7 +3128,7 @@ STARTUP_HOME_NAMES = (".bashrc", ".bash_profile", ".bash_login", ".bash_logout",
 
 def _home_folders():
     out = []
-    for text in (str(Path.home()), os.environ.get("HOME", "")):
+    for text in (str(siteconfig.home()), os.environ.get("HOME", "")):
         if text:
             try:
                 out.append(Path(text).resolve())
@@ -3081,7 +3181,7 @@ def is_python_registry(text):
 def _launcher_directories():
     """The folder the py launcher lives in, in the user profile and from the environment."""
     found = []
-    for base in (os.environ.get("LOCALAPPDATA"), r"C:\Users\jon.eberly\AppData\Local"):
+    for base in (os.environ.get("LOCALAPPDATA"), siteconfig.home() / "AppData" / "Local"):
         if base:
             path = Path(base) / "Programs" / "Python" / "Launcher"
             if path not in found:
@@ -3138,10 +3238,12 @@ def is_site_file(path_text, cwd):
 
 
 def under_desk_tooling(path_text, cwd):
-    """True for the desk's own code, _Tooling/desk in any checkout, which holds the wrappers
-    the desk runs to bind and declare."""
+    """True for the desk's own code, the tooling root's desk folder in any checkout, which
+    holds the wrappers the desk runs to bind and declare."""
     try:
         parts = [piece.lower() for piece in _resolve_against(path_text, cwd).parts]
     except (OSError, ValueError):
         return True
-    return any(tuple(parts[i:i + 2]) == ("_tooling", "desk") for i in range(len(parts) - 1))
+    if DESK_TOOLING_SHAPE is None:
+        return False
+    return any(tuple(parts[i:i + 2]) == DESK_TOOLING_SHAPE for i in range(len(parts) - 1))

@@ -20,6 +20,11 @@ The result is cached for seven days in a JSON file beside the marker store, keye
 host.schema.object, so the hook pays for the script once a week per object. An unmeasured
 answer is cached for ten minutes only, so a failure is not remembered for a week but a
 burst of calls does not pay the timeout each time.
+
+Which repository holds the catalog, and which instances it covers, come from the site file
+as catalog.repo and catalog.targets. An install with no catalog has neither, and then every
+lookup answers unmeasured with the reason that no catalog is configured: never none, and
+never an error the caller has to catch.
 """
 
 import csv
@@ -31,21 +36,27 @@ import tempfile
 import time
 from pathlib import Path
 
-# Pinned, because the installed copy sits under the user profile and counting parents from
-# this file pointed the script path at a folder that does not exist there. The override is
-# for tests.
-REPO = Path(os.environ.get("WORK_READERS_REPO") or r"C:/Git/PowerBI")
-SCRIPT = REPO / "_SqlCatalog" / "_scripts" / "Find-ImpactedObjects.ps1"
-CATALOG = REPO / "_SqlCatalog"
-CORPUS = REPO / "PowerBI_Files"
+import siteconfig
 
-TARGETS = ("prddb09", "sdproddw", "e20", "e21", "e50")
+# Named by the site file, because the installed copy sits under the user profile and
+# counting parents from this file pointed the script path at a folder that does not exist
+# there. The override is for tests. None when the site names no catalog and nothing
+# overrides it, and SCRIPT, CATALOG and CORPUS are then None as well.
+_REPO_NAMED = os.environ.get("WORK_READERS_REPO") or siteconfig.get("catalog.repo")
+REPO = Path(_REPO_NAMED) if _REPO_NAMED else None
+CATALOG = REPO / "_SqlCatalog" if REPO else None
+SCRIPT = CATALOG / "_scripts" / "Find-ImpactedObjects.ps1" if REPO else None
+CORPUS = REPO / "PowerBI_Files" if REPO else None
+
+TARGETS = tuple(str(target).strip().lower()
+                for target in siteconfig.get("catalog.targets", []) if str(target).strip())
 TIMEOUT_SECONDS = 10
 OVERALL_SECONDS = 20
 CACHE_NAME = "readers-cache.json"
 CACHE_DAYS = 7
 UNMEASURED_CACHE_SECONDS = 600
-DEFAULT_CACHE_DIR = Path(r"C:\Users\jon.eberly\.claude\state\work")
+DEFAULT_CACHE_DIR = siteconfig.state_root()
+NO_CATALOG = "no catalog is configured on this machine, so who reads this was not measured"
 
 NONE = "none"
 READERS = "readers"
@@ -85,6 +96,8 @@ def _result(verdict, reason, count=0, names=None, dark=False, ran=False):
 
 def _catalog_schemas(target):
     """{bare name: {schema, ...}} for one instance, from the catalog CSVs on disk."""
+    if CATALOG is None:
+        raise Unavailable(NO_CATALOG)
     root = Path(CATALOG) / target
     names = {}
     read_any = False
@@ -114,6 +127,8 @@ def _is_table(target, schema, name):
     The closure the script walks never contains its own table seed and grades only
     modules, so a table with a closure of zero says nothing about who reads it.
     """
+    if CATALOG is None:
+        return False
     path = Path(CATALOG) / target / "tables.csv"
     try:
         with open(path, "r", encoding="utf-8-sig", newline="") as fh:
@@ -142,6 +157,8 @@ def is_procedure(host, schema, name):
 
 def _seed_row(target, schema, name):
     """The seed's own row in objects.csv, or None when it is not a module in the catalog."""
+    if CATALOG is None:
+        return None
     path = Path(CATALOG) / target / "objects.csv"
     try:
         with open(path, "r", encoding="utf-8-sig", newline="") as fh:
@@ -161,8 +178,10 @@ def referenced(host, schema, name):
     usable edges at all: the file is missing or unreadable, it holds no row for any object,
     or the module references something outside this database, which this cannot measure. An
     empty list is a module the catalog has no edges for, which the caller must not read as
-    having nothing to touch.
+    having nothing to touch. With no catalog configured the answer is None as well.
     """
+    if CATALOG is None:
+        return None
     path = Path(CATALOG) / host.lower() / "dependencies.csv"
     seed = _seed_row(host.lower(), schema, name)
     if seed and str(seed.get("IsDynamicSql") or "").strip().lower() in _DYNAMIC_TRUE:
@@ -213,6 +232,8 @@ def _scan_corpus(schema, name, deadline=None):
     not the tenant, so a miss proves nothing.
     """
     s, t = re.escape(schema.lower()), re.escape(name.lower())
+    if CORPUS is None:
+        return None
     quote = r'["\\]+'
     schema_key = r'schema\s*=\s*%s%s%s' % (quote, s, quote)
     item_key = r'item\s*=\s*%s%s%s' % (quote, t, quote)
@@ -267,6 +288,11 @@ def _read_csv(csv_path):
 
 
 def _measure(host, schema, name, deadline=None):
+    if CATALOG is None or SCRIPT is None:
+        raise Unavailable(NO_CATALOG)
+    if os.name != "nt":
+        raise Unavailable("the impact script runs under Windows PowerShell, which is not "
+                          "available on this platform")
     target = host.lower()
     if target not in TARGETS:
         raise Unavailable("target %r is not one the catalog holds" % (host,))
@@ -274,7 +300,7 @@ def _measure(host, schema, name, deadline=None):
     for part in (schema, name):
         if not part or not NAME_OK.match(part) or "." in part:
             raise Unavailable("%r is not a plain schema and object name" % (seed,))
-    if not SCRIPT.exists():
+    if not Path(SCRIPT).exists():
         raise Unavailable("the impact script is not at %s" % (SCRIPT,))
 
     # The script keeps only the last part of a qualified seed, so a schema the catalog

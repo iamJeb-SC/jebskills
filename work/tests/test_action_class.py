@@ -1,6 +1,7 @@
 import unittest, base64, os, tempfile
 from pathlib import Path
 import action_class
+import siteconfig
 
 class TestClassify(unittest.TestCase):
     def c(self, cmd, tool="Bash"):
@@ -591,8 +592,10 @@ class TestPathSpellings(unittest.TestCase):
     def setUp(self):
         self.cwd = os.getcwd()
         self.store = action_class.MARKER_STORE
+        # The home the suite is pinned to, which is where the store hangs, and not the home
+        # of whoever runs the suite.
         self.tilde = "~/%s/markers/x.json" % (
-            self.store.relative_to(Path.home()).as_posix())
+            self.store.relative_to(siteconfig.home()).as_posix())
 
     def unc(self, prefix):
         return "%s%s\\markers\\x.json" % (prefix, str(self.store)[3:])
@@ -601,7 +604,7 @@ class TestPathSpellings(unittest.TestCase):
         self.assertTrue(action_class.under_marker_store(self.tilde, self.cwd))
 
     def test_a_tilde_path_reaches_the_settings_file(self):
-        tilde = "~/%s" % action_class.SETTINGS_FILE.relative_to(Path.home()).as_posix()
+        tilde = "~/%s" % action_class.SETTINGS_FILE.relative_to(siteconfig.home()).as_posix()
         self.assertTrue(action_class.is_settings_file(tilde, self.cwd))
 
     def test_an_admin_share_reaches_the_marker_store(self):
@@ -798,6 +801,11 @@ class TestFalsifierGaps(unittest.TestCase):
         # This file quotes sdproddw and CREATE as fixture text. Reading it as a deploy
         # meant the gate refused to let its own tests be run while it was being built.
         work = str(Path(action_class.__file__).parent)
+        # The suite pins the fixture's tooling root, and the clone it runs from can stand
+        # anywhere, so the folder it does stand in is made a tooling root for this test.
+        roots = action_class.TOOLING_ROOTS
+        action_class.TOOLING_ROOTS = (Path(work),) + tuple(roots)
+        self.addCleanup(setattr, action_class, "TOOLING_ROOTS", roots)
         self.assertIsNone(action_class.classify(
             "Bash", {"command": "py -X utf8 -m pytest tests/test_action_class.py -q"}, work))
         self.assertIsNone(action_class.classify(

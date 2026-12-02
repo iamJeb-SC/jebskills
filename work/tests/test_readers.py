@@ -397,11 +397,19 @@ class TestLookup(unittest.TestCase):
     def test_the_repository_is_pinned_and_the_installed_copy_finds_the_script(self):
         import importlib.util
         self.assertEqual(Path(readers.REPO).as_posix().lower(), "c:/git/powerbi")
-        installed = Path(r"C:/Users/jon.eberly/.claude/hooks/work/readers.py")
+        # A copy standing where the installer puts one, outside any repository. It has to
+        # find the script through the site's catalog.repo and not by counting parents from
+        # its own folder. The copy is made under a temp folder, so this reads no installed
+        # copy on whatever machine runs it.
+        installed = self.tmp / "home" / ".claude" / "hooks" / "work" / "readers.py"
+        installed.parent.mkdir(parents=True)
+        shutil.copy2(readers.__file__, installed)
         spec = importlib.util.spec_from_file_location("installed_readers", installed)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        self.assertTrue(module.SCRIPT.exists(), module.SCRIPT)
+        self.assertEqual(module.SCRIPT, Path("C:/Git/PowerBI") / "_SqlCatalog" / "_scripts"
+                         / "Find-ImpactedObjects.ps1")
+        self.assertNotIn(str(self.tmp).lower(), str(module.SCRIPT).lower())
 
     def test_a_failed_run_is_not_marked_as_having_run(self):
         with self.run_script("", code=1):
