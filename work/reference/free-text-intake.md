@@ -1,4 +1,4 @@
-Read this when /work arrives as free text with no `AB#` or item number, before anything else.
+Read this when /work arrives as free text with no `AB#` or item number, and at every intake with no tracker, before anything else.
 
 Hold the text as the seed. Do not create a work item at intake: recon, the draft and the gate run first, and the item is created once the gate is answered, before the worktree is cut. Until it exists the run has no number, so hold recon's baseline candidates and start the record after the item exists.
 
@@ -7,3 +7,5 @@ Once the gate is answered, create the item with `ado_write.create_item(project, 
 A record may be keyed by a slug rather than a bare number, such as `94271-pmweight` or `axis-bridge-hardening`. `run_record.start` refuses a key that reads as a number but is not all digits, such as `ab94268`, because a typed word would read it as that item; key by the number itself or by a slug that does not read as one. Jon's `approve <item>`, `decline <item>` and `release <item>` take a record's slug key typed exactly, case included.
 
 With a desk address, the handback's second line names any item created for a slug (see `desk-station.md`).
+
+With no tracker (SKILL.md's opening) the order above holds, and the only thing created anywhere is one notes file. Text that opens with a key that already has a notes file (`tracker.read_item(key)["exists"]`) or a record (`run_record.load(key)`) names that item, and the run carries on from the `read_item` step of SKILL.md's Intake; anything else is the seed. Once the gate is answered, `tracker.create_item(project, wit_type, title, description)` writes the notes file and returns its key, a slug it cuts from the title; the project and the type are not kept and nobody is assigned. Read it back with `tracker.read_item` and start the record under that slug, with `project` as None. The slug stands wherever a later step writes `<n>`: the branch is `ab/<key>` and the worktree folder `<repo-name>-ab-<key>`. A gap found before the notes file exists is said in chat, since there is nothing yet to post it on.

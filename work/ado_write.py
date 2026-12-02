@@ -9,6 +9,13 @@ field clobber. A visible line survives by construction and is legible to a perso
 Every write path reads the item first, which enforces ownership through
 ado_read.read_item's default check_owner=True. Nothing here ever passes
 check_owner=False.
+
+The team each project's sprint is read from and the projects a loop may not move on its
+own come from the site config, as tracker.project_team and tracker.no_unattended_move, and
+the text lint is imported from the scripts folder under the user's .claude folder. On an
+install with no tracker this module still imports, with or without the lint, and every
+function that would reach the tracker raises ado_read.NoTracker before anything is asked
+of az or sent anywhere. With a tracker a missing lint stops the import, as it always did.
 """
 
 import html
@@ -19,11 +26,24 @@ import urllib.parse
 from datetime import date
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, r"C:\Users\jon.eberly\.claude\scripts")
+
+import siteconfig  # noqa: E402
+
+sys.path.insert(0, str(siteconfig.scripts_dir()))
 
 import ado_read  # noqa: E402
 import run_record  # noqa: E402
-from ai_tone import scan, format_findings, BLOCK  # noqa: E402
+
+try:
+    from ai_tone import scan, format_findings, BLOCK  # noqa: E402
+except ModuleNotFoundError as missing:
+    # Only the lint itself being absent is excused, and only where there is no tracker.
+    # A lint that is there and cannot load something of its own is a fault to be seen.
+    if missing.name != "ai_tone" or ado_read.TRACKER_KIND == "ado":
+        raise
+    # Nothing here can post without a tracker, so nothing needs linting, and tracker.py
+    # skips the lint on a notes file when these are None.
+    scan = format_findings = BLOCK = None
 
 SENTINEL_START = "Agreed scope, revision %d, %s"
 SENTINEL_END = "End agreed scope"
@@ -59,17 +79,52 @@ def split_tag(existing, tag):
     return "; ".join(parts)
 
 
+def refuse_unless_plain(text, mode, doing, label):
+    """Raise unless text passes the tone lint, with the findings under the refusal.
+
+    doing finishes the sentence "refusing to ...", and label names the text in the
+    findings. tracker.py calls this for a notes file as well, where no lint may be
+    installed, and then nothing is checked.
+    """
+    if scan is None:
+        return
+    findings = scan(text, mode=mode)
+    if any(f[0] == BLOCK for f in findings):
+        raise SystemExit("refusing to %s: rewrite in plain prose first\n%s"
+                         % (doing, format_findings(findings, label)))
+
+
+def refuse_over_cap(text, max_chars):
+    """Raise when a comment's visible text runs past max_chars. None is no cap."""
+    if max_chars is None:
+        return
+    seen = visible_length(text)
+    if seen > max_chars:
+        raise SystemExit("refusing to post: the comment is %d visible characters, over "
+                         "the cap of %d; cut it and post again" % (seen, max_chars))
+
+
+def refuse_uat_over_hands(item):
+    """Raise while the item's run record, live or archived, holds a blocking hands row."""
+    held = run_record.blocking_hands(item)
+    if held:
+        raise SystemExit("refusing to move #%s to UAT while %d blocking hands row(s) "
+                         "are open: %s. Move it to On Hold instead; UAT waits until "
+                         "Jon releases each row by name."
+                         % (item, len(held),
+                            "; ".join(repr(entry.get("task")) for entry in held)))
+
+
 def _patch(item, ops):
+    ado_read.require_tracker("ado_write._patch")
     tok = ado_read.token()
     url = "%s_apis/wit/workitems/%s?api-version=%s" % (ado_read.ORG, item, ado_read.WIT_API)
     return ado_read.request(url, tok, method="PATCH", body=ops)
 
 
 def write_scope(item, block_html, revision):
-    findings = scan(block_html, mode="doc")
-    if any(f[0] == BLOCK for f in findings):
-        raise SystemExit("refusing to write scope: rewrite in plain prose first\n%s"
-                         % format_findings(findings, "the scope block"))
+    ado_read.require_tracker("ado_write.write_scope")
+    refuse_unless_plain(block_html, "doc", "write scope", "the scope block")
     raw = ado_read.read_item(item)
     field = ado_read.scope_field(raw["type"])
     existing = raw["fields"].get(field, "")
@@ -79,6 +134,7 @@ def write_scope(item, block_html, revision):
 
 
 def add_tag(item, tag):
+    ado_read.require_tracker("ado_write.add_tag")
     raw = ado_read.read_item(item)
     merged = merge_tags(raw["fields"].get("System.Tags"), tag)
     _patch(item, [{"op": "replace", "path": "/fields/System.Tags", "value": merged}])
@@ -86,6 +142,7 @@ def add_tag(item, tag):
 
 
 def remove_tag(item, tag):
+    ado_read.require_tracker("ado_write.remove_tag")
     raw = ado_read.read_item(item)
     remaining = split_tag(raw["fields"].get("System.Tags"), tag)
     _patch(item, [{"op": "replace", "path": "/fields/System.Tags", "value": remaining}])
@@ -93,6 +150,7 @@ def remove_tag(item, tag):
 
 
 def _valid_states(project, wit_type):
+    ado_read.require_tracker("ado_write._valid_states")
     tok = ado_read.token()
     url = ("%s%s/_apis/wit/workitemtypes/%s/states?api-version=%s"
            % (ado_read.ORG, urllib.parse.quote(project), urllib.parse.quote(wit_type),
@@ -107,7 +165,12 @@ def assert_state_valid(wit_type, state, valid_states):
                          % (wit_type, state, ", ".join(valid_states)))
 
 
-PROJECT_TEAM = {"Axis Code": "Platform Engineering"}
+# The team whose current sprint an item in each project moves into, from the site config.
+# A project with no entry here is never moved.
+PROJECT_TEAM = dict(siteconfig.get("tracker.project_team", {}) or {})
+# The projects where a state change notifies outside the team, so a loop may not make one
+# there without Jon watching.
+NO_UNATTENDED_MOVE = tuple(siteconfig.get("tracker.no_unattended_move", []) or [])
 ITERATION_API = "7.1"
 
 ITERATION_EXEMPT_STATES = ("Closed", "Removed")
@@ -128,11 +191,13 @@ def current_iteration(project):
     between two sprints; more than one current sprint raises, since that is a
     misconfigured team rather than a gap.
 
-    An unmapped project is skipped: Business Intelligence holds only old Resolved
-    Bugs and is not worked, so it has no entry in PROJECT_TEAM and
-    ensure_current_iteration and set_state leave its items where they are without
-    calling this. Calling it directly for an unmapped project raises and names it.
+    An unmapped project is skipped: one that is no longer worked, holding only old
+    resolved items, is given no team in the site config, so it has no entry in
+    PROJECT_TEAM and ensure_current_iteration and set_state leave its items where they
+    are without calling this. Calling it directly for an unmapped project raises and
+    names it.
     """
+    ado_read.require_tracker("ado_write.current_iteration")
     key = (project, _today())
     if key in _current_iteration_cache:
         return _current_iteration_cache[key]
@@ -159,10 +224,11 @@ def iteration_op(item, raw=None):
     Takes an already read item as `raw` so a caller that has read it does not read it
     twice. None means no move is needed: the item is Closed or Removed, so its
     history stays in the sprint it ended in; its project has no mapped team, which
-    today means the old Resolved Bugs in Business Intelligence; the team has no
+    is how a project that is no longer worked is left alone; the team has no
     current sprint, on the gap between two sprints; or it already sits in the
     current sprint, compared without regard to case.
     """
+    ado_read.require_tracker("ado_write.iteration_op")
     if raw is None:
         raw = ado_read.read_item(item)
     fields = raw["fields"]
@@ -188,6 +254,7 @@ def ensure_current_iteration(item, reason, raw=None):
     before, the path after, and why the move happened. Reads back and raises if the
     path did not land, in the same shape as set_state.
     """
+    ado_read.require_tracker("ado_write.ensure_current_iteration")
     if raw is None:
         raw = ado_read.read_item(item)
     op = iteration_op(item, raw)
@@ -209,11 +276,12 @@ def set_state(item, state, unattended=False):
     The first guard refuses a state the item's own type does not carry, since the
     state list differs per type on this process and a patch with a state the type
     lacks fails obscurely rather than saying what it should have been. The second
-    guard, the one that matters more, refuses an unattended move in Business
-    Intelligence: that project carries an enabled service hook firing an outbound
-    webhook on every state change, so a state move there has an effect outside the
-    team and is not a loop's call to make on its own. Axis Code carries no work
-    item hook, only deployment ones, so a move there stays contained.
+    guard, the one that matters more, refuses an unattended move in a project the
+    site config lists under tracker.no_unattended_move: such a project carries an
+    enabled service hook firing an outbound webhook on every state change, so a state
+    move there has an effect outside the team and is not a loop's call to make on its
+    own. A project left off that list carries no work item hook, so a move there
+    stays contained.
 
     Unlike add_tag, this reads the item back after the patch and raises if the
     state did not land, because the completion report depends on the board
@@ -231,19 +299,14 @@ def set_state(item, state, unattended=False):
     false. Such a row is a step Jon still owes before the requester can review anything,
     so the item goes to On Hold instead, and the row is released by name once it is done.
     """
+    ado_read.require_tracker("ado_write.set_state")
     if state == "UAT":
-        held = run_record.blocking_hands(item)
-        if held:
-            raise SystemExit("refusing to move #%s to UAT while %d blocking hands row(s) "
-                             "are open: %s. Move it to On Hold instead; UAT waits until "
-                             "Jon releases each row by name."
-                             % (item, len(held),
-                                "; ".join(repr(entry.get("task")) for entry in held)))
+        refuse_uat_over_hands(item)
     raw = ado_read.read_item(item)
-    if unattended and raw["project"] == "Business Intelligence":
-        raise SystemExit("refusing to move #%s to %s unattended: Business Intelligence "
+    if unattended and raw["project"] in NO_UNATTENDED_MOVE:
+        raise SystemExit("refusing to move #%s to %s unattended: %s "
                          "notifies outside the team on every state change, this needs Jon"
-                         % (item, state))
+                         % (item, state, raw["project"]))
     assert_state_valid(raw["type"], state, _valid_states(raw["project"], raw["type"]))
     sprint_op = iteration_op(item, raw)
     ops = [sprint_op] if sprint_op else []
@@ -263,10 +326,8 @@ def set_state(item, state, unattended=False):
 
 
 def create_item(project, wit_type, title, description):
-    findings = scan(title + "\n" + description, mode="prose")
-    if any(f[0] == BLOCK for f in findings):
-        raise SystemExit("refusing to create: rewrite in plain prose first\n%s"
-                         % format_findings(findings, "the new item"))
+    ado_read.require_tracker("ado_write.create_item")
+    refuse_unless_plain(title + "\n" + description, "prose", "create", "the new item")
     tok = ado_read.token()
     url = ("%s%s/_apis/wit/workitems/$%s?api-version=%s"
            % (ado_read.ORG, urllib.parse.quote(project), urllib.parse.quote(wit_type),
@@ -309,15 +370,9 @@ def post_comment(item, text, max_chars=None):
     is refused before the item is even read. It is optional and no caller passes it by
     default; the skill's gap comment and completion report pass 1200.
     """
-    if max_chars is not None:
-        seen = visible_length(text)
-        if seen > max_chars:
-            raise SystemExit("refusing to post: the comment is %d visible characters, over "
-                             "the cap of %d; cut it and post again" % (seen, max_chars))
-    findings = scan(text, mode="prose")
-    if any(f[0] == BLOCK for f in findings):
-        raise SystemExit("refusing to post: rewrite in plain prose first\n%s"
-                         % format_findings(findings, "the comment body"))
+    ado_read.require_tracker("ado_write.post_comment")
+    refuse_over_cap(text, max_chars)
+    refuse_unless_plain(text, "prose", "post", "the comment body")
     raw = ado_read.read_item(item)
     tok = ado_read.token()
     url = ("%s%s/_apis/wit/workItems/%s/comments?api-version=%s"

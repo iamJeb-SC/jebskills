@@ -9,7 +9,7 @@ The ask. Instead of the fenced ask, send the desk one structured block with the 
 The end. After the worktree is down and before `run_record.finish`: on a canvas station only (`NODETERM_NODE_ID` set) run
 
 ```
-sh "C:\Users\jon.eberly\AppData\Roaming\node-terminal\canvas-control\nodeterm.sh" report-outcome --outcome succeeded --note "<key>: ..."
+sh "<shim>" report-outcome --outcome succeeded --note "<key>: ..."
 ```
 
-with `failed` in place of `succeeded` when it failed, the note one line starting with the desk's thread key (maybe a slug) and a colon. Then send the handback to the desk, first line the key, a colon and succeeded or failed, next line any item created for a slug. Always print it in chat too; if the desk cannot be found, that is the handback.
+with `failed` in place of `succeeded` when it failed, the note one line starting with the desk's thread key (maybe a slug) and a colon. `<shim>` is the canvas shim written as a literal path: `canvas.shim` in the site file, or with none set there `node-terminal\canvas-control\nodeterm.sh` under the user's roaming application data folder (`%APPDATA%`). Then send the handback to the desk, first line the key, a colon and succeeded or failed, next line any item created for a slug. Always print it in chat too; if the desk cannot be found, that is the handback.
