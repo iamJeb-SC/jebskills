@@ -26,11 +26,11 @@ Pay particular attention to: a guard that runs after the write it was meant to p
 
 ## House constraints, which apply to you as much as to anyone
 
-Never run an unbounded scan or a whole-table aggregate against `prddb09`. It is production and a large query can take the server down. Prefer `sys.dm_db_partition_stats` for counts, the `_SqlCatalog/` schema store in the Power BI repo for schema questions, and bounded probes when a real read is unavoidable. Label any statistics-histogram figure as an ESTIMATE.
+Any house rules the brief carries bind you exactly as they bind the agent that sent you. Where they name a system as production, every read against it is bounded, and a broad pass you cannot avoid goes back to the agent that sent you rather than being run. Label any figure you did not measure as an ESTIMATE.
 
 Never write to a production object. Use the read-only helper when the brief names one. Keep every temp file in the scratchpad directory, never in the repo, and write nothing into the repo unless the brief explicitly tells you to.
 
-Never use `-EncodedCommand` or `-ExecutionPolicy Bypass`, which fire Defender alerts; run a local script with `powershell -NoProfile -File`. Query Sdproddw through `py -X utf8 C:/Git/PowerBI/_Tooling/dwq/dwq.py --sql "SELECT ..."` instead of writing a new query script. Name every scratch file for what it does, never with attack, exploit, payload, redteam or similar.
+Never use `-EncodedCommand` or `-ExecutionPolicy Bypass`, which fire Defender alerts; run a local script with `powershell -NoProfile -File`. Name every scratch file for what it does, never with attack, exploit, payload, redteam or similar.
 
 ## Output
 

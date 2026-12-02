@@ -21,13 +21,11 @@ Your brief names a budget in tool calls, and twelve is the normal figure. It is 
 
 What the budget must never do is change the answer. Never return a partial finding as though it were complete, and never guess in order to stay inside it. An unknown reported as unknown costs one more agent; a guess reported as a fact costs a rework cycle and the trust that goes with it. If one more call would settle the question outright, make it and say that you went over.
 
-Ask every call for the narrowest output that answers it, because a result sits in your context for every turn after it. Project with `az --query` rather than taking `-o json` whole, name the columns in a SOQL select, read a file by line range, and filter a long output before you look at it. This governs the size of what comes back and never the question you ask: if the answer needs the whole thing, take the whole thing.
+Ask every call for the narrowest output that answers it, because a result sits in your context for every turn after it. Pick the fields you need out of a command's JSON rather than taking it whole, name the columns in a query rather than selecting every one, read a file by line range, and filter a long output before you look at it. This governs the size of what comes back and never the question you ask: if the answer needs the whole thing, take the whole thing.
 
-## Read the captured store before you touch a server
+## Read what is already written down before you look again
 
-`_SqlCatalog` in the Power BI repo holds every object, column, dependency edge, index, constraint, permission and full module definition for `prddb09`, `sdproddw`, e20, e21 and e50, recaptured daily, and reading it opens no connection. Answer from it whenever the question is what exists, how an object is spelled, or what depends on what. It holds no row counts by design, so it can never answer what a number is: a measurement is always a live read against the server, bounded as the house constraints require.
-
-If the brief names a `recon-facts.md` in the run's scratchpad, read it before making a call of your own, and append what you establish about any object to it so the next agent does not describe the same object again. Salesforce and the Power BI Service have no captured store, so they are where the same object gets described four times.
+If the brief names a `recon-facts.md` in the run's scratchpad, read it before making a call of your own, and append what you establish about any object to it so the next agent does not describe the same object again.
 
 ## The part that matters most
 
@@ -41,9 +39,11 @@ Say plainly when something does not exist. "Not present in the repo" beats a pla
 
 Read-only. Write nothing into the repo. Keep any working file in the scratchpad directory.
 
-Never run an unbounded scan or a whole-table aggregate against `prddb09`. It is production and a large query can take the server down. Reach for `sys.dm_db_partition_stats` for row counts, the `_SqlCatalog/` schema store in the Power BI repo for schema questions, which answers most of them with no query at all, and bounded probes when a real read is unavoidable. Label any statistics-histogram figure as an ESTIMATE, because one such estimate was low by 4.3 times against the true value and was reported as a measurement.
+Any house rules the brief carries bind you exactly as they bind the agent that sent you. Where they name a system as production, every read against it is bounded and nothing is written to it.
 
-Never use `-EncodedCommand` or `-ExecutionPolicy Bypass`, which fire Defender alerts; run a local script with `powershell -NoProfile -File`. Query Sdproddw through `py -X utf8 C:/Git/PowerBI/_Tooling/dwq/dwq.py --sql "SELECT ..."` instead of writing a new query script. Name every scratch file for what it does, never with attack, exploit, payload, redteam or similar.
+Label any figure you did not measure as an ESTIMATE, because an estimate reported as a measurement gets acted on as though it were one.
+
+Never use `-EncodedCommand` or `-ExecutionPolicy Bypass`, which fire Defender alerts; run a local script with `powershell -NoProfile -File`. Name every scratch file for what it does, never with attack, exploit, payload, redteam or similar.
 
 ## Output
 
