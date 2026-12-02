@@ -697,7 +697,8 @@ def test_the_fixture_pins_cleanly_and_names_every_default_key():
     assert siteconfig.state_root() == Path(r"C:\Users\jon.eberly\.claude\state\work")
     assert siteconfig.installed_root() == Path(r"C:\Users\jon.eberly\.claude\hooks\work")
     assert siteconfig.get("tracker.kind") == "ado"
-    assert siteconfig.get("canvas.shim") is None
+    assert siteconfig.get("canvas.shim") == (
+        r"C:\Users\jon.eberly\AppData\Roaming\node-terminal\canvas-control\nodeterm.sh")
     assert siteconfig.get("install.tooling_root") == r"C:\Git\PowerBI\_Tooling"
     assert siteconfig.get("install.python") == (
         "C:/Users/Jon.Eberly/AppData/Local/Programs/Python/Launcher/py.exe")
