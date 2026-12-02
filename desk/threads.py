@@ -91,6 +91,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -280,11 +281,71 @@ def _active_marker():
     return DESK_ROOT / ".active" / ("%s.txt" % who)
 
 
+# How long git may take to make the desk root a repository before the desk opens without
+# one. An init writes a handful of small files, so anything near this is a program that
+# has hung rather than one that is working.
+_GIT_INIT_SECONDS = 30
+
+
+def _git():
+    """The git program, looked for the way the package looks for Git Bash's own tools.
+
+    A function rather than a constant so the path is read when it is needed, and so a
+    test can rebind it to a program that is not there.
+    """
+    return desksite.git_tool("git")
+
+
+def _ensure_repository():
+    """Make the desk root a git repository when it is not one, and say why if it could not.
+
+    The check and the close commit a concern with git run against the desk root. In a
+    folder that is not a repository the status that decides whether there is anything to
+    commit prints its error on stderr and nothing on stdout, which reads as nothing to
+    commit, so on a machine whose root was made as a plain folder every check skipped its
+    commit without a word and the close then failed.
+
+    A root that has a .git, which is every desk that existed before this function did, is
+    answered by one look at the disk and nothing else happens to it. Otherwise git init
+    runs there once. Nothing is configured: no name, no email, no remote and no branch
+    name, because those are the person's own to set.
+
+    Returns None when the root is a repository, already or as of this call, and otherwise
+    one line saying what stopped git. It never raises, because a desk with no repository
+    can still plan, dispatch and read; the one thing it cannot do is commit.
+
+    Git runs with every GIT_ variable of the parent left out, the way the hands probe runs
+    it, since a GIT_DIR in the parent would have init make that directory and not this one.
+    """
+    marker = DESK_ROOT / ".git"
+    if marker.exists():
+        return None
+    program = _git()
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith("GIT_")}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        done = subprocess.run([program, "-C", str(DESK_ROOT), "init", "-q"],
+                              capture_output=True, env=env, shell=False,
+                              stdin=subprocess.DEVNULL, timeout=_GIT_INIT_SECONDS)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return "%s could not run (%s)" % (program, exc)
+    if done.returncode != 0 or not marker.exists():
+        said = (done.stderr or b"").decode("utf-8", errors="replace").strip()
+        first = said.splitlines()[0] if said else "no message"
+        return "%s init exited %s: %s" % (program, done.returncode, first)
+    return None
+
+
 def use(concern):
     """Make one concern's folder the active root, and return it.
 
     The folder and its concern.json have to exist already. A desk that names a concern
     nobody opened gets told how to open it rather than a folder created behind its back.
+
+    Every desk start comes through here, open_concern included, so this is also where a
+    desk root that is not a git repository yet is made one. A root that could not be made
+    one still opens, with a warning that says why and what to run by hand.
     """
     global _ACTIVE
     name = _check_concern(concern)
@@ -295,6 +356,12 @@ def use(concern):
             % (name, DESK_ROOT, name))
     _ACTIVE = folder.resolve()
     write_text_atomic(_active_marker(), name + "\n")
+    problem = _ensure_repository()
+    if problem:
+        warnings.warn(
+            "the desk root %s is not a git repository and could not be made one: %s. The "
+            "desk is open, but the check and the close cannot commit until git init has "
+            "been run in that folder." % (DESK_ROOT, problem), stacklevel=2)
     return _ACTIVE
 
 
@@ -1343,6 +1410,13 @@ def adopt(slug, item):
     The file is written first and the folder moved second, so a folder that cannot be
     moved takes the new thread file back out with it and leaves the slug exactly as it
     was, rather than leaving one half of the thread under each name.
+
+    The item is bound to the concern before anything is moved, and after every refusal
+    above has had its say. The binding used to be written last, so a binding that was
+    refused, which is what a caller taken for a run gets, left the thread already moved
+    and the slug gone, and a second call then stopped at the first refusal with no way
+    forward. Bound first, a refused binding leaves the slug whole and the same call can
+    simply be made again.
     """
     slug_path = thread_path(slug)
     item_path = thread_path(item)
@@ -1357,6 +1431,7 @@ def adopt(slug, item):
             "dispatched prompts" % (item, item_folder))
     if not slug_path.exists():
         raise ValueError("no thread file for slug %r to adopt" % (slug,))
+    bind_key(item)
     write_text_atomic(item_path, read_text_tolerant(slug_path))
     if slug_folder.is_dir():
         try:
@@ -1365,4 +1440,3 @@ def adopt(slug, item):
             _remove(str(item_path))
             raise
     slug_path.unlink()
-    bind_key(item)
