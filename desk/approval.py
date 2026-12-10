@@ -335,7 +335,11 @@ def close_lines(item):
         return []
     lines = []
     for path in _node_files(item):
-        for row in closeout._load(path):
+        try:
+            rows = closeout._load(path)
+        except ValueError:
+            continue
+        for row in rows:
             if not row.get("closed") and closeout._node(row.get("node")):
                 lines.append(closeout.close_line(row["node"]))
     return lines
@@ -346,5 +350,8 @@ def mark_closed(item, reply, at=None):
     nodes = closeout.parse_closed(reply)
     marked = []
     for path in _node_files(item):
-        marked += closeout._mark(path, nodes, "closed", at)
+        try:
+            marked += closeout._mark(path, nodes, "closed", at)
+        except ValueError:
+            continue
     return marked

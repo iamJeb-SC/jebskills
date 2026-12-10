@@ -800,7 +800,7 @@ def test_minor_the_skill_closes_a_node_with_the_node_flag(monkeypatch):
     import closeout
     text = (Path(strays.__file__).parent / "SKILL.md").read_text(encoding="utf-8")
     # The close line is built in closeout now, and the skill only names the call.
-    assert "closeout.py\" close-line <key>" in text
+    assert "closeout.py close-line <key> --listing" in text
     assert "close <node id>" not in text
     monkeypatch.setattr(closeout, "SHIM", "C:/shim/nodeterm.sh")
     assert closeout.close_line("term-a-00000001").endswith(" close --node term-a-00000001")

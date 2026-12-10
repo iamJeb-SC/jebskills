@@ -19,9 +19,11 @@ One id goes on each close line. nodeterm refuses a whole close and closes nothin
 id on it is no longer on the canvas, so a list of ten with one stale id would leave nine
 stations open. One id per call costs Jon one dialog per station and never that.
 
-A node is marked closed only by a reply that says closed for it, or by a canvas listing
-that no longer shows it. A refusal, a denied dialog or a timeout leaves the node recorded
-open, and the sweep at /desk close tries it again against a fresh listing.
+A node is marked closed only by a reply that says closed for it, or as gone when a canvas
+listing no longer shows it and the host log carries its session ended line. A refusal, a
+denied dialog or a timeout leaves the node recorded open, and the sweep at /desk close
+tries it again against a fresh listing. Nothing is closed until the listing row reports an
+outcome and the run is archived after the station opened.
 
 The handoff after the close names /journal and /wrapup, which this machine installs as
 command files rather than skills, so a check for a skill alone skipped both. installed()
@@ -33,6 +35,7 @@ import datetime as dt
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 import desksite
@@ -42,15 +45,24 @@ import threads
 SHIM = desksite.SHIM
 STATIONS_FILE = "stations.json"
 HANDOFF = ("journal", "wrapup")
-FINISHED_STATES = ("REPORTED SUCCESS", "REPORTED FAILURE")
+ENDED_WAIT = 3.0
 
 # Each reply line may sit anywhere in the reply, since a request id line on stderr can come
-# first, and a reply nodeterm replays for a repeated request id starts with "replayed:".
-_OPENED = re.compile(r"^(?:replayed:\s*)?opened (\d+) claude session\(s\): (\S+)\s*$", re.M)
+# first, and a reply nodeterm replays for a repeated request id starts with "replayed:". An
+# open into a group names the project and puts the id in brackets:
+#     opened 1 claude session(s) in "Website" (term-mwatl3j0-cd8a5257)
+_OPENED = re.compile(
+    r'^(?:replayed:\s*)?opened (\d+) claude session\(s\)'
+    r'(?:: (\S+)| in "[^"\r\n]*" \((\S+)\))\s*$', re.M)
 _SHOWN = re.compile(r"^(?:replayed:\s*)?showing web (\S+)\s*$", re.M)
 _CLOSED = re.compile(r"^closed (\S+)\s*$", re.M)
 _NODE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 _ROW = re.compile(r"^[^A-Za-z0-9]*([A-Za-z0-9][A-Za-z0-9_-]*)\s+\[[^\]]*\]\s*(.*)$")
+# A row's text after the kind is "<title> \u2014 <STATE> \u2014 REPORTED SUCCESS (<note>)",
+# measured on 2026-12-10. The report has to be the field after the state field, so a title or
+# a note that merely says REPORTED SUCCESS does not count.
+_REPORTED = re.compile(
+    "^.*? \u2014 [A-Z][A-Z ]*[A-Z] \u2014 REPORTED (?:SUCCESS|FAILURE)(?: \\(.*\\))?\\s*$")
 
 
 def _node(value):
@@ -67,7 +79,7 @@ def parse_opened(reply):
     match = _OPENED.search(reply or "")
     if not match or match.group(1) != "1":
         return None
-    return _node(match.group(2))
+    return _node(match.group(2) or match.group(3))
 
 
 def parse_shown(reply):
@@ -100,6 +112,11 @@ def listing_rows(listing):
     return rows
 
 
+def reported(row):
+    """True when a listing row's status fields say the station reported an outcome."""
+    return bool(_REPORTED.match(row or ""))
+
+
 def close_line(node):
     """sh on the shim closing exactly one node, or None on a machine with no canvas."""
     if not _node(node):
@@ -114,7 +131,7 @@ def _now(at):
 
 
 def _load(path):
-    text = threads.read_text_tolerant(path, default="")
+    text = threads.read_text_tolerant(path, default="").lstrip("\ufeff")
     if not text.strip():
         return []
     try:
@@ -190,47 +207,79 @@ def _has_live_run(key):
     return any(store._in_keys(rec, [key]) for rec in store._records(store.RUNS_DIR))
 
 
-def _has_archived_run(key):
-    return any(store._in_keys(rec, [key]) for rec in store._records(store.FINISHED_DIR))
+def _archived_since(key, opened):
+    """True when a run on this key was archived at or after the station opened.
+
+    An archive from an earlier attempt on the same thread says nothing about the station
+    opened after it, so the archive has to be newer than the station's own row.
+    """
+    try:
+        since = dt.datetime.fromisoformat(opened)
+    except (TypeError, ValueError):
+        return False
+    for path in store._record_files(store.FINISHED_DIR):
+        if not store._in_keys(store._read(path), [key]):
+            continue
+        landed = store._landed(path)
+        if landed is not None and landed >= since:
+            return True
+    return False
 
 
-def thread_close_line(key):
-    """The close line for the newest open station on a thread whose run has finished.
+def _finished(key, row, rows):
+    """A station is finished when its listing row reports an outcome, its thread has no
+    live run record, and a run on its thread was archived after it opened."""
+    node = row.get("node")
+    return (node in rows and reported(rows[node]) and not _has_live_run(key)
+            and _archived_since(key, row.get("opened")))
+
+
+def _open_rows(key):
+    return [row for row in stations(key) if not row.get("closed") and _node(row.get("node"))]
+
+
+def thread_close_line(key, listing):
+    """The close line for the newest open station on a thread, once that station finished.
 
     None when the thread has no recorded node, when the machine has no canvas, or when the
-    thread's run record is still live, because a station with a live record may still be
-    building and closing it would kill the build.
+    station is not finished as _finished reads it, because a node whose return is not yet
+    recorded stays open: a station still building dies with its node.
     """
-    nodes = open_nodes(key)
-    if not nodes or not SHIM or _has_live_run(key):
+    rows = _open_rows(key)
+    if not rows or not SHIM:
         return None
-    return close_line(nodes[-1])
+    if not _finished(key, rows[-1], listing_rows(listing)):
+        return None
+    return close_line(rows[-1]["node"])
 
 
-def sweep(keys, listing, at=None):
+def sweep(keys, listing, at=None, log=None):
     """The close lines /desk close runs for every finished station still recorded open.
 
-    A recorded node the listing no longer shows was closed some other way, and is marked
-    gone rather than put on a line nodeterm would refuse. A station is finished when its row
-    reads REPORTED SUCCESS or REPORTED FAILURE, its thread has no live run record and its
-    run is in the archive. Anything else stays open. Returns a list of {"key", "node",
-    "line"}, one id per line, and nothing at all with no canvas.
+    A recorded node is marked gone only when the listing no longer shows it and the host log
+    carries its session ended line, because a listing can be partial and absence alone
+    proves nothing. Anything not finished as _finished reads it stays open. A key whose
+    stations file cannot be read is skipped with a warning and the others carry on. Returns
+    a list of {"key", "node", "line"} or {"key", "warning"}, one id per line, and nothing at
+    all with no canvas.
     """
     if not SHIM:
         return []
     rows = listing_rows(listing)
+    log_lines = _log_lines(log)
     out = []
     for key in keys:
-        path = _stations_path(key)
-        nodes = open_nodes(key)
-        gone = [node for node in nodes if node not in rows]
-        _mark(path, gone, "gone", at)
-        live = [node for node in nodes if node in rows]
-        if not live or _has_live_run(key) or not _has_archived_run(key):
+        try:
+            recorded = _open_rows(key)
+        except ValueError as exc:
+            out.append({"key": key, "warning": str(exc)})
             continue
-        for node in live:
-            if any(state in rows[node] for state in FINISHED_STATES):
-                out.append({"key": key, "node": node, "line": close_line(node)})
+        gone = [r["node"] for r in recorded
+                if r["node"] not in rows and _ended_in(r["node"], log_lines)]
+        _mark(_stations_path(key), gone, "gone", at)
+        for row in recorded:
+            if _finished(key, row, rows):
+                out.append({"key": key, "node": row["node"], "line": close_line(row["node"])})
     return out
 
 
@@ -257,7 +306,11 @@ def handoff_lines():
 
 
 def _read(path):
-    return Path(path).read_text(encoding="utf-8", errors="replace")
+    try:
+        return Path(path).read_text(encoding="utf-8-sig", errors="replace")
+    except OSError as exc:
+        raise ValueError("cannot read the reply file %s (%s); save the reply there first"
+                         % (path, exc.strerror or exc))
 
 
 def main(argv=None):
@@ -268,7 +321,9 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("key")
         p.add_argument("reply")
-    sub.add_parser("close-line").add_argument("key")
+    p = sub.add_parser("close-line")
+    p.add_argument("key")
+    p.add_argument("--listing", required=True)
     p = sub.add_parser("sweep")
     p.add_argument("--keys", required=True)
     p.add_argument("--listing", required=True)
@@ -295,7 +350,7 @@ def _run(args):
         node = record(args.key, _read(args.reply))
         print(node or "no single node id in the reply; nothing recorded")
     elif args.command == "close-line":
-        print(thread_close_line(args.key) or "")
+        print(thread_close_line(args.key, _read(args.listing)) or "")
     elif args.command == "closed":
         for node in closed(args.key, _read(args.reply)):
             ended = _ended(node)
@@ -303,7 +358,10 @@ def _run(args):
     elif args.command == "sweep":
         keys = [k.strip() for k in args.keys.split(",") if k.strip()]
         for row in sweep(keys, _read(args.listing)):
-            print(row["line"])
+            if "warning" in row:
+                print("skipped %s: %s" % (row["key"], row["warning"]), file=sys.stderr)
+            else:
+                print("%s\t%s" % (row["key"], row["line"]))
     elif args.command == "shown":
         node = approval.record_shown(args.page, _read(args.reply))
         print(node or "no web node id in the reply; nothing recorded")
@@ -319,16 +377,34 @@ def _run(args):
     return 0
 
 
-def _ended(node, log=None):
-    """True when the host log carries the session ended line for a node."""
+def _log_lines(log=None):
+    """The host log's lines, or an empty list when it cannot be read."""
     import strays
 
     try:
-        lines = strays.read_log(log)
+        return strays.read_log(log)
     except OSError:
-        return False
+        return []
+
+
+def _ended_in(node, lines):
     needle = "session ended name=nt-%s" % node
     return any(needle in line for line in lines)
+
+
+def _ended(node, log=None, wait=ENDED_WAIT):
+    """True when the host log carries the session ended line for a node.
+
+    The line lands up to about two seconds after a close, so the log is read again every
+    quarter second until it shows up or wait seconds have passed.
+    """
+    deadline = time.monotonic() + wait
+    while True:
+        if _ended_in(node, _log_lines(log)):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
 
 
 if __name__ == "__main__":
