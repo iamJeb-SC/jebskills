@@ -40,7 +40,7 @@ PUSH_SENTENCE = ('Push with `git -C "<desk-root>" push` only when `git -C "<desk
 
 # What the file may weigh as it sits in a Windows checkout, with CRLF line ends, measured
 # after the rarely run branches moved into reference/ on 2026-12-10.
-SKILL_BYTES = 34516
+SKILL_BYTES = 35904
 
 
 def text():

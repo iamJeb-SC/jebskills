@@ -100,7 +100,7 @@ Order: worktree cut, `run_record.set_worktree`, `run_record.request_classes(item
 
 The ask, with no desk address: read `reference/fenced-ask.md` and send the fenced message it sets out. With a desk address: send the desk the structured block in `reference/desk-station.md`. Either way, then stop and wait. An answer that sounds like permission without the word gets the ask again, saying it read as agreement but is not the grant.
 
-A write to a production or pre-production host, a brief with a `## Production` section, a script the run writes and then runs, or any command the gate denies: read `reference/production-classes.md` and follow it.
+A write to a production or pre-production host, a brief with a `## Production` section, a script the run writes and then runs, any command the gate denies, or before naming any class for `request_classes`: read `reference/production-classes.md` and follow it.
 
 ## Write back
 
@@ -140,7 +140,7 @@ Four things bring Jon back mid-run, each an `ado_write.post_comment` comment men
 
 Ready for review: once, when the completion report lands.
 
-Blocked on a decision only Jon can make, an expired credential, or an unnamed class that stops the run: read `reference/mid-run-pings.md` and follow it.
+Blocked on a decision only Jon can make, an expired credential (`ERROR: The requested resource requires user authentication` or `PolicyUnknown` mid-run), or an unnamed class that stops the run: read `reference/mid-run-pings.md` and follow it.
 
 ## Report
 

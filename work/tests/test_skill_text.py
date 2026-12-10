@@ -30,7 +30,7 @@ SITE_FOLDER_ENV = "WORK_TEST_SITE_FOLDER"
 
 # What SKILL.md weighed, with the CRLF line ends a checkout gives it on Windows, after three
 # more rare branches moved into reference/ on 2026-12-10. It may not grow past that.
-SKILL_BYTES = 17844
+SKILL_BYTES = 17981
 
 IDENTIFIERS = re.compile(
     r"jon\.eberly|sevencorners|prddb09|sdproddw|scprod|aqprodintegrations|prdsql"

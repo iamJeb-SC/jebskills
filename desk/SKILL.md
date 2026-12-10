@@ -35,18 +35,18 @@ The desk calls `ListAgents` before any dispatch, at the resume or when a dispatc
 
 A finished thread is closed by name with `threads.close_thread(key)`, which stamps the date and is idempotent. There is no reopen; a thread closed by mistake is reopened by deleting its `Closed` line by hand.
 
-`/desk check` re-reads what has come back since the last cut point. Build `keys`, the set of this concern's open thread keys, and call `store.returned_since(ts, keys=keys)`, `store.stuck(keys=keys)` and `store.sweep_dead()`, and when on the canvas the shim's `list` rows as "Station rows" sets out. The run store is shared by every desk and by Jon's own runs, so an unfiltered read shows another concern's work as this one's. Then run the hands pass with the same keys, comma separated, a leading `AB#` or `#` taken off, which runs each structured check, clears a row whose check passes, re-asks a row open 14 days and drops one still open 14 days after its re-ask unless it blocks, and prints one line per row cleared, re-asked or dropped, a line for each row it could not check, a could not read line for each record file in the store that would not parse, whichever concern it belongs to, a no record for line for each key no record carries, and for each key that strips to nothing such as `#` or `AB#`, named as given, counted as unmatched and not as an error, and a summary line; print those lines as they are. `--dry-run` writes nothing and says what it would have written. A writing pass refuses any `--today` other than the clock's date, earlier or later, prints why and exits 2 having read nothing; only `--dry-run` may use another date. Then apply the return and falsification rule below, report one line per thread, and save the cut points. No status block. Last, when `git -C "<desk-root>" status --porcelain -- "<concern>"` prints anything, commit and push the concern as "The close" does, and when it prints nothing skip it.
+`/desk check` re-reads what has come back since the last cut point. Build `keys`, the set of this concern's open thread keys, and call `store.returned_since(ts, keys=keys)`, `store.stuck(keys=keys)` and `store.sweep_dead()`, and when on the canvas the shim's `list` rows as "Station rows" in `reference/station-rows.md` sets out. The run store is shared by every desk and by Jon's own runs, so an unfiltered read shows another concern's work as this one's. Then run the hands pass with the same keys, comma separated, a leading `AB#` or `#` taken off, which runs each structured check, clears a row whose check passes, re-asks a row open 14 days and drops one still open 14 days after its re-ask unless it blocks, and prints one line per row cleared, re-asked or dropped, a line for each row it could not check, a could not read line for each record file in the store that would not parse, whichever concern it belongs to, a no record for line for each key no record carries, and for each key that strips to nothing such as `#` or `AB#`, named as given, counted as unmatched and not as an error, and a summary line; print those lines as they are. `--dry-run` writes nothing and says what it would have written. A writing pass refuses any `--today` other than the clock's date, earlier or later, prints why and exits 2 having read nothing; only `--dry-run` may use another date. Then apply the return and falsification rule below, report one line per thread, and save the cut points. No status block. Last, when `git -C "<desk-root>" status --porcelain -- "<concern>"` prints anything, commit and push the concern as "The close" does (`reference/close.md`), and when it prints nothing skip it.
 
 ```
 WORK_STATE_REAL=1 py -X utf8 "<tooling>/desk/hands_check.py" check --keys <key>,<key>
 py -X utf8 -c "import json, sys, seen; state = seen.load(); state.setdefault('screens', {}).update(json.load(open(sys.argv[1], encoding='utf-8'))); seen.save(state)" "<scratchpad>/check-screens.json"
 ```
 
-`/desk close` closes the concern, not the day. See "The close".
+`/desk close` closes the concern, not the day. See "The close" in `reference/close.md`.
 
-`/desk done <item>` releases one hands item by name. See "Releasing a hands item".
+`/desk done <item>` releases one hands item by name. See "Releasing a hands item" in `reference/releasing-hands.md`.
 
-`/desk preprod <host> <schema> until <date> <note>`, or Jon asking to declare or retract a pre-production schema: read `reference/preprod.md` and follow it.
+`/desk preprod <host> <schema> until <date> <note>`, a bare `preprod <host> <schema> until ...` or `preprod drop` line Jon types, or Jon asking to declare or retract a pre-production schema: read `reference/preprod.md` and follow it.
 
 ## What the desk may touch
 
@@ -180,6 +180,10 @@ On the canvas, each pass that reads the shim's `list` output: read `reference/st
 
 `/desk done <item>`, a hands row that names a `precondition`, or any move of a run's item to UAT: read `reference/releasing-hands.md` and follow it.
 
-With a tracker, at every dispatch, at the resume, on `/desk check` and whenever the desk moves a child's state: read `reference/parents.md` and follow it.
+## Parents
+
+This section applies only when a tracker is configured. A station moves only its own story, so a feature or epic never leaves New on its own. The desk keeps the parents current. At every dispatch, at the resume, on `/desk check` and whenever the desk itself moves a child's state, walk `ado_read.parent_chain(key)` for each open numbered thread, read each parent with `ado_read.read_item(id, check_owner=False)`, and move any parent at `New` to `Active` with `ado_write.set_state(id, "Active")`, which carries it into the current sprint in the same patch and raises on an item assigned to anyone but Jon, which the desk reports in one line and leaves alone. The desk never moves a parent to UAT, On Hold, Resolved or Closed. When every child of a parent reads Closed or Removed, write one `threads.append_decision` row on that parent's thread, or on the last child's thread when the parent has none, saying the parent is ready to close, and Jon closes it or `/wrapup` does. Report each move as one line: the item, the state it left and the state it reached.
+
+Any state move goes through `ado_write.set_state`, which carries the move into the current sprint in the same patch, and any commit under the item's AB# calls `ado_write.ensure_current_iteration(item, "commit")` first, while a comment or a relation alone never moves the sprint.
 
 After the close block is committed, and before posting any tracker comment: read `reference/handoff.md` and follow it.
