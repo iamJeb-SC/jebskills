@@ -1,0 +1,3 @@
+## Handoff
+
+After the close block is committed, hand off in this order. `/journal` for the concern's decisions, one line pointing at `<desk-root>/<concern>/status.md`. `/wrapup` for commits and the tracker's state moves; the desk does not move item state itself at the close, and it takes no part in the journal commit, because desk state lives in `<desk-root>` and not in this repository. `py -X utf8 "<tooling>/desk/closeout.py" handoff` says which are installed, as a skill or a command; run them. With a tracker, post running commentary as it happens, one sentence at the moment the thinking happens, through the ado-note skill, and only on an item Jon owns.
