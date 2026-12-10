@@ -114,13 +114,13 @@ def test_every_default_key_has_a_type_and_the_defaults_pass_their_own_check():
                          for section in typed}
     assert without_a_default == {
         "tracker": set(), "catalog": set(), "canvas": set(),
-        "production": {"preprod_databases"},
+        "production": {"preprod_databases", "read_helpers"},
         "desk": {"house_required"},
         "install": {"tooling_is_checkout", "claude_image"},
         "tone": {"strict_repos", "hook"},
         "commit_text": {"hook", "strict_clones", "strict_repo_ids"},
     }
-    for path in ("production.preprod_databases", "desk.house_required",
+    for path in ("production.preprod_databases", "production.read_helpers", "desk.house_required",
                  "install.tooling_is_checkout", "install.claude_image", "tone.strict_repos",
                  "tone.hook", "commit_text.hook", "commit_text.strict_clones"):
         assert siteconfig.get(path) is None, path
@@ -303,7 +303,7 @@ def test_the_unknown_key_message_reads_as_a_whole(home):
     assert str(caught.value) == (
         "the site file %s: production has no key 'host', so it would be read as nothing; "
         "the keys production takes are hosts, always, preprod_hosts, refused_schemas, "
-        "preprod_databases" % (path,))
+        "preprod_databases, read_helpers" % (path,))
 
 
 @pytest.mark.parametrize("written,meant", [

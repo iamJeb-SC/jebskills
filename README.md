@@ -84,6 +84,7 @@ Every key is optional. The third column is what the code uses when the key is mi
 | `production.preprod_hosts` | list of text | `[]` | The production hosts where a write can be shown to be pre-production, by a catalog lookup that finds no report reading the object or by a declaration the desk makes. |
 | `production.preprod_databases` | object of text | `{}` | For each of those hosts, the database the lookup is asked about. A host that is not named is taken to hold a database of its own name. |
 | `production.refused_schemas` | list of text | `[]` | The schemas a pre-production declaration is refused for. |
+| `production.read_helpers` | list of text | `[]` | The absolute paths of committed query helpers whose own guard refuses anything but one SELECT. A command that runs one is classed by its own words, and the helper's source, which names the hosts and the verbs it refuses, is not read. The same file in another worktree of the same repository counts too, but only while every listed helper of that repository is tracked and unchanged in its own checkout and the copy beside it is the same byte for byte. A file of the same name anywhere else is read like any other script. |
 | `catalog.repo` | text or null | null | The checkout that holds the SQL catalog, a folder named `_SqlCatalog` with its lookup script. With none, who reads an object is not measured. |
 | `catalog.targets` | list of text | `[]` | The catalog targets a lookup may name. |
 | `catalog.default_target` | text or null | null | The target the desk's impact column uses when a caller names none. |
@@ -120,7 +121,8 @@ Every value here is made up.
     "always": {"warehouse.example.com": ["finance"]},
     "preprod_hosts": ["warehouse.example.com"],
     "preprod_databases": {"warehouse.example.com": "warehouse"},
-    "refused_schemas": ["finance"]
+    "refused_schemas": ["finance"],
+    "read_helpers": ["D:/src/reports/tools/sqlread.py"]
   },
   "catalog": {
     "repo": "D:/src/reports",

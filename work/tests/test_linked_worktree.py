@@ -321,7 +321,8 @@ def test_another_repository_with_a_work_folder_is_not_the_tooling(layout):
         ["its checkout", str(layout["other"] / "work" / "tests" / "test_x.py"),
          str(layout["other"])],
     ]
-    classes = [["its test", 'py -X utf8 -m pytest "%s" -q'
+    # Run by python itself: a pytest run is classed by its own words and reads no test file.
+    classes = [["its test", 'py -X utf8 "%s"'
                 % (layout["other worktree"] / "work" / "tests" / "test_x.py"),
                 str(layout["other worktree"]), str(layout["other worktree"])]]
     folders = [["its worktree", str(layout["other worktree"])], ["its checkout", str(layout["other"])]]
@@ -408,17 +409,18 @@ def test_the_pointer_is_compared_as_a_path_and_not_as_text(layout):
 def test_a_committed_test_file_is_left_unread_and_an_edited_one_is_read(layout, which):
     tree = layout[which]
     test_file = tree / "work" / "tests" / "test_x.py"
-    pytest_line = 'py -X utf8 -m pytest "%s" -q' % test_file
+    # Run by python itself: a pytest run is classed by its own words and reads no test file.
+    run_line = 'py -X utf8 "%s"' % test_file
     spec = {
         "runs": [{"item": "fix-1", "session": RUN, "worktree": str(tree)}],
         "sources": [["the test", str(test_file), str(tree)],
                     ["a module", str(tree / "work" / "x.py"), str(tree)],
                     ["outside work", str(tree / "notes.md"), str(tree)],
                     ["the desk", str(tree / "desk" / "x.py"), str(tree)]],
-        "classes": [["the suite file", pytest_line, str(tree), str(tree)],
-                    ["by a relative path", "py -X utf8 -m pytest work/tests/test_x.py -q",
+        "classes": [["the suite file", run_line, str(tree), str(tree)],
+                    ["by a relative path", "py -X utf8 work/tests/test_x.py",
                      str(tree), str(tree)]],
-        "calls": [["run the suite file", "Bash", {"command": pytest_line}, RUN, str(tree)]],
+        "calls": [["run the suite file", "Bash", {"command": run_line}, RUN, str(tree)]],
     }
     before = ask(layout, spec, name="before")
     assert before["raised"] == []
@@ -462,7 +464,7 @@ def test_with_the_key_false_or_absent_none_of_this_applies(layout, key):
     test_file = layout["odd"] / "work" / "tests" / "test_x.py"
     spec = {"runs": one_run(layout), "calls": calls,
             "sources": [["the test", str(test_file), str(layout["odd"])]],
-            "classes": [["the suite file", 'py -X utf8 -m pytest "%s" -q' % test_file,
+            "classes": [["the suite file", 'py -X utf8 "%s"' % test_file,
                          str(layout["odd"]), str(layout["odd"])]],
             "folders": [["odd", str(layout["odd"])], ["named", str(layout["named"])]]}
     seen = ask(layout, spec, key=key)

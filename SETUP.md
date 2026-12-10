@@ -10,6 +10,7 @@ A fresh clone installs with no site folder and works, but it knows nothing about
 | Production hosts | None. No command is a production write because of the host it names. | `production.hosts` |
 | Schemas that are always production | None. | `production.always` |
 | Hosts where a write can be shown to be pre-production | None. | `production.preprod_hosts`, `production.preprod_databases`, `production.refused_schemas` |
+| Read-only query helpers | None. A helper's own source is read like any other script a command runs. | `production.read_helpers` |
 | A SQL catalog | None. Who reads a database object is not measured. | `catalog` |
 | The desk's folder | `<home>/desk`. | `desk.root` |
 | House rules for agents | Four generic rules. | `house.md` |
@@ -114,7 +115,8 @@ Every name here is made up. This is `site.json` for a home lab with a database, 
     "always": {},
     "preprod_hosts": [],
     "preprod_databases": {},
-    "refused_schemas": []
+    "refused_schemas": [],
+    "read_helpers": []
   },
   "catalog": {
     "repo": null,

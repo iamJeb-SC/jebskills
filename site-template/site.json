@@ -11,7 +11,8 @@
     "always": {},
     "preprod_hosts": [],
     "preprod_databases": {},
-    "refused_schemas": []
+    "refused_schemas": [],
+    "read_helpers": []
   },
   "catalog": {
     "repo": null,
