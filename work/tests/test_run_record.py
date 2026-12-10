@@ -3429,3 +3429,250 @@ def test_d10_another_live_session_process_still_cannot_take_it(repo, monkeypatch
     monkeypatch.setattr(run_record, "owning_pid", lambda *a, **k: 424242)
     with pytest.raises(ValueError):
         run_record.touch(94268, session="session-new")
+
+
+# --- Issue 26: one row open in several records of the item. ---
+
+INSTALL = "Install /checkswap: py -X utf8 csinstall.py --dry-run, then without it"
+
+
+def _copies(item, repo, rows):
+    """One archive of the item per row, each holding that row alone, oldest first."""
+    paths = []
+    for row in rows:
+        path = archive(item, repo)
+        _set_hands(path, [row])
+        paths.append(path)
+    return paths
+
+
+def _install_row(since, precondition, **extra):
+    """The checkswap install row as add_hands stores it, its check normalised."""
+    fields = {"blocks": False, "check": run_record.check_shape(GOOD_PATH),
+              "since": since, "precondition": precondition}
+    fields.update(extra)
+    return _row(task=INSTALL, **fields)
+
+
+def test_release_all_clears_every_identical_open_copy_across_archives(repo):
+    paths = _copies("checkswap", repo, [
+        _install_row("2026-12-02", "main tree pulled to 8a37176d"),
+        _install_row("2026-12-02", "main tree pulled to 0935172b"),
+        _install_row("2026-12-02", "main tree pulled to 1b2c3d4e"),
+        _install_row("2026-12-03", "main tree pulled to 5f6a7b8c")])
+    result = run_record.release_hands_all("checkswap", INSTALL, how="check",
+                                          note="check passed", on="2026-12-10")
+    assert result["already_done"] is False
+    assert sorted(one["path"] for one in result["released"]) == sorted(
+        str(path) for path in paths)
+    for path in paths:
+        entry = _hands_at(path)[0]
+        assert entry["done"] is True
+        assert (entry["done_how"], entry["done_on"], entry["done_note"]) == (
+            "check", "2026-12-10", "check passed")
+    assert run_record.live_records() == []
+
+
+def test_release_all_by_name_writes_done_alone(repo):
+    paths = _copies(94268, repo, [_row(since="2026-10-01"), _row(since="2026-10-05",
+                                                                 reasked="2026-10-20")])
+    result = run_record.release_hands_all(94268, "republish RPM and CV")
+    assert len(result["released"]) == 2
+    for path in paths:
+        entry = _hands_at(path)[0]
+        assert entry["done"] is True and "done_how" not in entry
+
+
+@pytest.mark.parametrize("field, value", [("blocks", True), ("where", "Service"),
+                                          ("check", GOOD_TEXT), ("check", "card reads")])
+def test_release_all_refuses_copies_that_are_not_one_row(repo, field, value):
+    paths = _copies(94268, repo, [_install_row("2026-12-02", None),
+                                  _install_row("2026-12-03", None, **{field: value})])
+    before = [path.read_bytes() for path in paths]
+    with pytest.raises(ValueError) as caught:
+        run_record.release_hands_all(94268, INSTALL)
+    assert "differ in %s" % field in str(caught.value)
+    assert [path.read_bytes() for path in paths] == before
+
+
+def test_release_all_refuses_everything_when_one_copy_breaks_a_writer_rule(repo):
+    paths = _copies(94268, repo, [_row(blocks=False, reasked="2026-10-01"),
+                                  _row(blocks=False, since="2026-10-02")])
+    before = [path.read_bytes() for path in paths]
+    with pytest.raises(ValueError) as caught:
+        run_record.release_hands_all(94268, "republish RPM and CV", how="dropped",
+                                     note="dropped")
+    assert "never re-asked" in str(caught.value)
+    assert [path.read_bytes() for path in paths] == before
+
+
+def test_release_all_pairs_expect_with_each_copy_or_writes_nothing(repo):
+    rows = [_install_row("2026-12-02", "a"), _install_row("2026-12-03", "b")]
+    paths = _copies(94268, repo, rows)
+    before = [path.read_bytes() for path in paths]
+    read = [{field: row.get(field) for field in ("where", "blocks", "check",
+                                                  "precondition", "since", "reasked")}
+            for row in rows]
+    for expect in ([read[0]], [read[0], read[0]], [read[0], dict(read[1], since="2026-12-04")],
+                   read + [read[0]], {"blocks": False}, [None, None]):
+        with pytest.raises(ValueError):
+            run_record.release_hands_all(94268, INSTALL, how="check", note="n",
+                                         expect=expect)
+        assert [path.read_bytes() for path in paths] == before
+    result = run_record.release_hands_all(94268, INSTALL, how="check", note="n",
+                                          expect=list(reversed(read)))
+    assert len(result["released"]) == 2
+
+
+def test_release_all_with_every_copy_done_says_so_and_writes_nothing(repo):
+    paths = _copies(94268, repo, [_row(done=True), _row(done=True)])
+    before = [path.read_bytes() for path in paths]
+    result = run_record.release_hands_all(94268, "republish RPM and CV")
+    assert result["already_done"] is True and result["released"] == []
+    assert [path.read_bytes() for path in paths] == before
+
+
+def test_release_all_refuses_a_task_no_record_carries(repo):
+    _copies(94268, repo, [_row()])
+    with pytest.raises(ValueError) as caught:
+        run_record.release_hands_all(94268, "click Update app")
+    assert "republish RPM and CV" in str(caught.value)
+
+
+def test_release_all_still_refuses_two_copies_in_one_file(repo):
+    paths = _copies(94268, repo, [_row()])
+    _set_hands(paths[0], [_row(), _row(since="2026-10-09")])
+    before = paths[0].read_bytes()
+    with pytest.raises(ValueError) as caught:
+        run_record.release_hands_all(94268, "republish RPM and CV")
+    assert "2 hands items" in str(caught.value)
+    assert paths[0].read_bytes() == before
+
+
+def test_release_all_never_reaches_a_longer_keys_archive(repo):
+    mine = _copies("94271", repo, [_row(), _row()])
+    theirs = _copies("94271-pmweight", repo, [_row()])
+    theirs_before = theirs[0].read_bytes()
+    result = run_record.release_hands_all("94271", "republish RPM and CV")
+    assert len(result["released"]) == 2
+    assert all(_hands_at(path)[0]["done"] is True for path in mine)
+    assert theirs[0].read_bytes() == theirs_before
+
+
+def test_add_hands_skips_a_row_already_open_on_an_earlier_record(repo):
+    older = _copies("checkswap", repo, [_install_row("2026-12-02", "pulled to 8a37176d")])
+    begin("checkswap", repo=repo)
+    run_record.add_hands("checkswap", "Desktop", INSTALL, blocks=False, check=GOOD_PATH,
+                         precondition="pulled to 0935172b")
+    assert run_record.hands("checkswap") == []
+    assert _hands_at(older[0])[0]["done"] is False
+
+
+def test_add_hands_skips_a_repeat_on_the_same_live_record(repo):
+    begin(94268, repo=repo)
+    run_record.add_hands(94268, "Desktop", "republish RPM and CV", precondition="a")
+    run_record.add_hands(94268, "Desktop", "republish RPM and CV", precondition="b")
+    assert len(run_record.hands(94268)) == 1
+
+
+@pytest.mark.parametrize("change", [{"blocks": True}, {"where": "Service"},
+                                    {"check": GOOD_TEXT}])
+def test_add_hands_still_adds_a_copy_that_asks_for_something_else(repo, change):
+    _copies("checkswap", repo, [_install_row("2026-12-02", None)])
+    begin("checkswap", repo=repo)
+    fields = {"where": "Desktop", "blocks": False, "check": GOOD_PATH}
+    fields.update(change)
+    run_record.add_hands("checkswap", fields["where"], INSTALL, blocks=fields["blocks"],
+                         check=fields["check"])
+    assert len(run_record.hands("checkswap")) == 1
+
+
+def test_add_hands_adds_again_once_the_earlier_copy_is_done(repo):
+    _copies("checkswap", repo, [_install_row("2026-12-02", None, done=True)])
+    begin("checkswap", repo=repo)
+    run_record.add_hands("checkswap", "Desktop", INSTALL, blocks=False, check=GOOD_PATH)
+    assert len(run_record.hands("checkswap")) == 1
+
+
+def test_add_hands_ignores_an_open_copy_on_another_items_archive(repo):
+    _copies("94271-pmweight", repo, [_row()])
+    begin("94271", repo=repo)
+    run_record.add_hands("94271", "Desktop", "republish RPM and CV")
+    assert len(run_record.hands("94271")) == 1
+
+
+def test_release_all_refuses_a_mismatched_expect_quickly_for_many_copies(repo):
+    import time
+    row = _install_row("2026-12-02", "same")
+    paths = _copies(94268, repo, [row] * 12)
+    read = {field: row.get(field) for field in ("where", "blocks", "check",
+                                                "precondition", "since", "reasked")}
+    started = time.monotonic()
+    with pytest.raises(ValueError):
+        run_record.release_hands_all(94268, INSTALL, how="check", note="n",
+                                     expect=[read] * 11 + [dict(read, since="1999-01-01")])
+    assert time.monotonic() - started < 2
+    assert all(_hands_at(path)[0]["done"] is False for path in paths)
+
+
+def test_release_all_reaches_an_archive_stamped_without_microseconds(repo):
+    newer = _copies(94268, repo, [_row()])[0]
+    older = run_record.FINISHED_DIR / "finished-94268-20260901-000000.json"
+    older.write_text(json.dumps({"item": "94268", "phase": "done",
+                                 "hands": [_row(since="2026-09-01")]}), encoding="utf-8")
+    assert run_record.record_files(94268)[-1] == older
+    result = run_record.release_hands_all(94268, "republish RPM and CV")
+    assert len(result["released"]) == 2
+    assert _hands_at(older)[0]["done"] is True and _hands_at(newer)[0]["done"] is True
+
+
+def test_add_hands_skips_when_the_earlier_copy_stored_its_check_unnormalised(repo):
+    _copies("checkswap", repo, [_install_row("2026-12-02", None, check=dict(GOOD_PATH))])
+    begin("checkswap", repo=repo)
+    run_record.add_hands("checkswap", "Desktop", INSTALL, blocks=False, check=GOOD_PATH)
+    assert run_record.hands("checkswap") == []
+
+
+def test_release_all_with_expect_on_copies_all_done_still_holds_the_caller_to_it(repo):
+    _copies(94268, repo, [_row(done=True), _row(done=True)])
+    with pytest.raises(ValueError):
+        run_record.release_hands_all(94268, "republish RPM and CV",
+                                     expect=[{"where": "Service"}])
+
+
+def test_release_all_says_how_many_it_closed_when_a_write_fails_part_way(repo, monkeypatch):
+    paths = _copies(94268, repo, [_row(), _row(), _row()])
+    real = run_record._write_at
+    calls = []
+
+    def held_open_on_the_second(path, rec):
+        calls.append(path)
+        if len(calls) == 2:
+            raise PermissionError("held open")
+        return real(path, rec)
+    monkeypatch.setattr(run_record, "_write_at", held_open_on_the_second)
+    with pytest.raises(RuntimeError) as caught:
+        run_record.release_hands_all(94268, "republish RPM and CV")
+    assert "closed 1 of the 3 open copies" in str(caught.value)
+    assert sum(_hands_at(path)[0]["done"] is True for path in paths) == 1
+
+
+def test_release_all_never_writes_over_a_record_that_changed_after_it_was_read(repo,
+                                                                               monkeypatch):
+    first, second = _copies(94268, repo, [_row(), _row()])
+    real = run_record._write_at
+
+    def another_session_appends(path, rec):
+        result = real(path, rec)
+        data = json.loads(first.read_text(encoding="utf-8"))
+        data["hands"].append(_row(task="click Update app"))
+        first.write_text(json.dumps(data), encoding="utf-8")
+        return result
+    monkeypatch.setattr(run_record, "_write_at", another_session_appends)
+    with pytest.raises(RuntimeError) as caught:
+        run_record.release_hands_all(94268, "republish RPM and CV")
+    assert "changed after it was read" in str(caught.value)
+    assert [entry["task"] for entry in _hands_at(first)] == ["republish RPM and CV",
+                                                             "click Update app"]
+    assert _hands_at(first)[0]["done"] is False
+    assert _hands_at(second)[0]["done"] is True

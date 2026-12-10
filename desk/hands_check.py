@@ -407,6 +407,48 @@ def _split_keys(keys):
     return out, sorted(blank)
 
 
+def _clear_group(group, label, on, run_record, attempt, say, prefix):
+    """Clear every open copy of one row at once when they are one row and its check passes.
+
+    group is every row of the pass carrying one item and task, open in more than one
+    record. They count as one row when each matches the first through
+    run_record.same_hands_row, which lets precondition, since and reasked differ and
+    nothing else, and the shared check is a structured one. That check runs once, and a
+    pass hands every copy to run_record.release_hands_all with how check, the probe's
+    detail as the note, and every row the pass read as the expect list, so a copy added
+    or changed while the pass ran makes the writer refuse rather than close something
+    never judged.
+
+    Returns (handled, cleared). handled is True when the group was dealt with here,
+    cleared or given its own could not check or could not write line, and False when it
+    is not one row, has no structured check, or its check failed, so the caller prints
+    the line it prints for any task open in several records. cleared is the number of
+    copies closed, or that a dry run would have closed, since the pass counts rows.
+    """
+    first = {field: value for field, value in group[0].items() if field != "item"}
+    if not isinstance(first.get("check"), dict):
+        return False, 0
+    for row in group[1:]:
+        if not run_record.same_hands_row(
+                first, {field: value for field, value in row.items() if field != "item"}):
+            return False, 0
+    item, task = group[0].get("item"), group[0].get("task")
+    status, detail = run_check(first["check"])
+    if status == "error":
+        say("could not check %s (%s)" % (label, detail), "errors")
+        return True, 0
+    if status != "pass":
+        return False, 0
+    done = attempt(label, run_record.release_hands_all, item, task, how="check",
+                   note="check passed on %s: %s" % (on.isoformat(), detail),
+                   on=on.isoformat(), expect=[_read_fields(row) for row in group])
+    if done is None or done.get("already_done"):
+        return True, 0
+    count = len(done["released"]) if done else len(group)
+    say("%scleared %s (in %d records)" % (prefix, label, count))
+    return True, count
+
+
 def check(keys, today=None, write=True):
     """One pass over a concern's open hands rows: clear what passes, re-ask, drop.
 
@@ -435,10 +477,16 @@ def check(keys, today=None, write=True):
     is no telling. A record whose hands value is not a list does carry its item, so
     store.hands names that one and it is reported the same way.
 
-    The same item and task open in more than one record is refused with a line, because
-    the writers choose which file to touch by their own rule and the row in hand may not
-    be the entry they would write, so ageing it could drop an entry that was never
-    re-asked; /desk done releases those one at a time.
+    The same item and task open in more than one record is one row asked for again by
+    each run of the item, and it is cleared in one go when every copy is the same row
+    apart from precondition, since and reasked and its structured check passes, through
+    _clear_group and run_record.release_hands_all, with one cleared line naming how many
+    records it closed and each copy counted as cleared (jebskills issue 26). Any other
+    such group is refused with a line and never aged, because the writers choose which
+    file to touch by their own rule and the row in hand may not be the entry they would
+    write, so ageing it could drop an entry that was never re-asked; /desk done releases
+    those, together through release_hands_all when they are one row and otherwise one at
+    a time.
 
     A key that no record in the store carries gets a no record line and is counted as
     unmatched rather than as an error, so a mistyped key reads as such instead of as a
@@ -528,9 +576,18 @@ def check(keys, today=None, write=True):
             continue
         copies = seen.get((str(item).strip(), task), 0)
         if copies > 1:
+            seen[(str(item).strip(), task)] = 0
+            group = [other for other in rows
+                     if isinstance(other, dict) and store.UNREADABLE not in other
+                     and str(other.get("item")).strip() == str(item).strip()
+                     and other.get("task") == task]
+            handled, cleared = _clear_group(group, label, on, run_record, attempt, say,
+                                            prefix)
+            result["cleared"] += cleared
+            if handled:
+                continue
             say("could not check %s (open in %d records, so a write could land on the "
                 "wrong one; release it by name)" % (label, copies), "errors")
-            seen[(str(item).strip(), task)] = 0
             continue
         if copies == 0:
             continue
