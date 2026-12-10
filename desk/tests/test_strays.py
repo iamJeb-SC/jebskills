@@ -795,11 +795,15 @@ def test_minor_decide_reads_its_identity_from_arguments_not_the_environment(monk
     assert "NODETERM_NODE_ID unset" in reason
 
 
-def test_minor_the_skill_closes_a_node_with_the_node_flag():
+def test_minor_the_skill_closes_a_node_with_the_node_flag(monkeypatch):
     from pathlib import Path
+    import closeout
     text = (Path(strays.__file__).parent / "SKILL.md").read_text(encoding="utf-8")
-    assert "close --node <node id>" in text
+    # The close line is built in closeout now, and the skill only names the call.
+    assert "closeout.py close-line <key> --listing" in text
     assert "close <node id>" not in text
+    monkeypatch.setattr(closeout, "SHIM", "C:/shim/nodeterm.sh")
+    assert closeout.close_line("term-a-00000001").endswith(" close --node term-a-00000001")
 
 
 def test_minor_the_unused_bounded_helper_is_gone():

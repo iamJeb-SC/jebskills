@@ -13,6 +13,7 @@ import re
 import unicodedata
 from pathlib import Path
 
+import closeout
 import dispatch
 import threads
 
@@ -20,6 +21,7 @@ import threads
 SHIM = dispatch.SHIM
 NOT_STATED = "not stated"
 LABEL_MAX = 80
+NODE_SUFFIX = ".node.json"
 
 _CSS = (
     ":root{color-scheme:light dark;--bg:#fff;--fg:#1b1b1b;--mut:#5a5a5a;--box:#f3f3f3;"
@@ -227,6 +229,11 @@ def render(ask):
                body))
 
 
+def _label(value):
+    """The item or key as it starts a page's file name."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", str(value))[:LABEL_MAX]
+
+
 def write(ask):
     """Save the page under the concern's approvals folder and return its path.
 
@@ -256,8 +263,7 @@ def write(ask):
             raise ValueError(
                 "%r is not a class the gate produces (%s), so it cannot be approved."
                 % (name, ", ".join(allowed)))
-    label = ask.get("item") or ask.get("key") or "ask"
-    label = re.sub(r"[^A-Za-z0-9._-]", "_", str(label))[:LABEL_MAX]
+    label = _label(ask.get("item") or ask.get("key") or "ask")
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     folder = threads.root() / "approvals"
     folder.mkdir(parents=True, exist_ok=True)
@@ -288,3 +294,64 @@ def show_line(path):
     if not SHIM:
         return None
     return 'sh "%s" show-web --file "%s"' % (SHIM, posix)
+
+
+def _node_file(page):
+    """Where the node a page was shown in is kept: beside the page, as <name>.node.json."""
+    page = Path(page)
+    return page.with_name(page.stem + NODE_SUFFIX)
+
+
+def record_shown(page, reply, at=None):
+    """Keep the web node a show-web reply names beside the page it showed, and return it.
+
+    None, and nothing written, when the reply names no web node.
+    """
+    node = closeout.parse_shown(reply)
+    if node is None:
+        return None
+    path = _node_file(page)
+    with threads.locked(path):
+        closeout._save(path, [{"node": node, "opened": closeout._now(at), "closed": None}])
+    return node
+
+
+def _node_files(item):
+    """The node files of every page shown for one item, matched on the whole label."""
+    folder = threads.root() / "approvals"
+    if not folder.is_dir():
+        return []
+    name = re.compile(re.escape(_label(item)) + r"-\d{8}-\d{6}(?:-\d+)?" + re.escape(NODE_SUFFIX))
+    return sorted(p for p in folder.iterdir() if name.fullmatch(p.name))
+
+
+def close_lines(item):
+    """One close line per approval page of this item still shown on the canvas.
+
+    The desk runs these after it sends granted or declined for the item. Empty with no
+    canvas, or when no page for the item recorded a node.
+    """
+    if not SHIM:
+        return []
+    lines = []
+    for path in _node_files(item):
+        try:
+            rows = closeout._load(path)
+        except ValueError:
+            continue
+        for row in rows:
+            if not row.get("closed") and closeout._node(row.get("node")):
+                lines.append(closeout.close_line(row["node"]))
+    return lines
+
+
+def mark_closed(item, reply, at=None):
+    """Mark closed each page node of this item that a close reply says closed."""
+    nodes = closeout.parse_closed(reply)
+    marked = []
+    for path in _node_files(item):
+        try:
+            marked += closeout._mark(path, nodes, "closed", at)
+        except ValueError:
+            continue
+    return marked
