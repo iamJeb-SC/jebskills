@@ -79,12 +79,11 @@ The modules are well tested and the skill text is not proven. Each module was at
 
 ## Running the tests
 
-Three suites, and they must be run separately.
+The desk and the work gate each have a suite in this repository, and they must be run separately. The top README lists every suite.
 
 ```
-py -X utf8 -m pytest _Tooling/desk/tests -q
-py -X utf8 -m pytest _Tooling/work/tests -q
-py -X utf8 -m pytest _Journal/scripts/tests -q
+py -X utf8 -m pytest <repo>/desk/tests -q -p no:cacheprovider
+py -X utf8 -m pytest <repo>/work/tests -q -p no:cacheprovider
 ```
 
 ## The other documents
