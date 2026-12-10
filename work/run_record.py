@@ -1575,10 +1575,20 @@ def add_hands(item, where, task, blocks=True, check=None, precondition=None):
     anything is read, so a check the desk could never run is refused here rather than
     stored and found later. Free text is stored exactly as given and a structured check
     is stored in its normalised form, expect filled in.
+
+    An entry is not added when one of this item's records, live or archived, already
+    holds an open entry that is the same row apart from its precondition, its since and
+    its reasked stamp, which is what same_hands_row compares. Every run of an item used
+    to add its hands again, so four runs of checkswap left four open copies of one
+    install step, one per archive, and neither the desk's check pass nor a release by
+    name could clear them in one go (jebskills issue 26). A copy that differs in where,
+    blocks or check is still added, because a blocking copy over a non-blocking one, or
+    a new check, is a different thing to ask for. The record comes back unwritten when
+    nothing was added.
     """
     check = check_shape(check)
     rec = _require(item)
-    rec.setdefault("hands", []).append({
+    entry = {
         "where": where,
         "task": task,
         "blocks": bool(blocks),
@@ -1586,8 +1596,54 @@ def add_hands(item, where, task, blocks=True, check=None, precondition=None):
         "precondition": precondition,
         "done": False,
         "since": datetime.now().strftime("%Y-%m-%d"),
-    })
+    }
+    if _open_copy_exists(item, entry):
+        return rec
+    rec.setdefault("hands", []).append(entry)
     return _write(rec)
+
+
+# The fields two open hands entries may differ in and still be the same row. Each run
+# writes its own precondition and since, and reasked is the desk's stamp on one copy
+# rather than anything the row asks for. done is left out because only open entries are
+# ever compared.
+SAME_ROW_IGNORES = ("precondition", "since", "reasked", "done")
+
+
+def same_hands_row(left, right):
+    """Whether two hands entries ask for the same thing, field for field, by type as well.
+
+    Every field either one carries is compared through _same, a missing field reading as
+    None, except the ones SAME_ROW_IGNORES names.
+    """
+    fields = (set(left) | set(right)) - set(SAME_ROW_IGNORES)
+    return all(_same(left.get(field), right.get(field)) for field in fields)
+
+
+def _open_copy_exists(item, entry):
+    """Whether any record of this item already holds an open entry that is the same row.
+
+    The open entry's check is read through check_shape first, so a structured check an
+    older run stored before expect was filled in, which is the same check, still counts
+    as the same row. A check check_shape refuses is compared as it is stored.
+    """
+    key = _key(item)
+    for path in record_files(item):
+        ok, rec = _read_json(path)
+        if not ok or not isinstance(rec, dict) or str(rec.get("item")).strip() != key:
+            continue
+        for found in rec.get("hands") or []:
+            if (not isinstance(found, dict) or found.get("done") is True
+                    or found.get("task") != entry["task"]):
+                continue
+            seen = dict(found)
+            try:
+                seen["check"] = check_shape(found.get("check"))
+            except (ValueError, TypeError):
+                pass
+            if same_hands_row(seen, entry):
+                return True
+    return False
 
 
 def hands(item):
@@ -1644,7 +1700,9 @@ def blocking_hands(item):
 
 
 # The stamp finish puts on an archive name, date, time and microseconds, matched whole.
-_ARCHIVE_STAMP = r"\d{8}-\d{6}-\d{6}"
+# An older finish wrote the stamp without the microseconds, and store reads those names
+# too, so the writers match them as well.
+_ARCHIVE_STAMP = r"\d{8}-\d{6}(?:-\d{6})?"
 
 
 def record_files(item):
@@ -1661,6 +1719,12 @@ def record_files(item):
     caught every archive of a longer key that starts the same way: on 2026-10-21 the
     live store answered for 94271 with an archive of 94271-pmweight first, and a release
     or a re-ask by name wrote the other item's row.
+
+    The stamp may also be the older one with no microseconds, which store._ARCHIVE_NAME
+    reads, so a row the desk shows is a row the writers can reach: without it an open
+    copy in such an archive sat on the screen while release_hands_all reported every
+    copy closed. The sort is on the name without .json, so a stamp without microseconds
+    sorts before one with them in the same second.
     """
     key = _key(item)
     found = []
@@ -1671,7 +1735,8 @@ def record_files(item):
         own = re.compile(r"finished-%s-%s\.json" % (re.escape(key), _ARCHIVE_STAMP))
         archives = [path for path in FINISHED_DIR.glob("finished-%s-*.json" % key)
                     if own.fullmatch(path.name)]
-        found.extend(reversed(sorted(archives)))
+        found.extend(sorted(archives, key=lambda path: path.name[:-len(".json")],
+                            reverse=True))
     return found
 
 
@@ -1828,6 +1893,27 @@ def release_hands(item, task, how=None, note=None, on=None, expect=None):
     Returns a dict the caller can print: the item, the file it wrote, whether that file
     is an archive, whether the entry was already done, and the entry itself.
     """
+    stamp = _release_stamp(how, note, on)
+    expect = _expect_shape(expect, "released")
+    key, path, rec, entry = _find_hands_entry(item, task, "releasing", "released")
+    _hold_to(key, task, entry, expect, "released")
+    already = entry.get("done") is True
+    if not already:
+        _release_rules(key, task, entry, how)
+        _mark_released(entry, how, stamp, note)
+        _refuse_real_store(path)
+        _write_at(path, rec)
+    return {"item": key, "path": str(path),
+            "archived": path.parent == FINISHED_DIR,
+            "already_done": already, "entry": entry}
+
+
+def _release_stamp(how, note, on):
+    """Refuse a how, note or on a release cannot record, and give back the done_on stamp.
+
+    Every refusal here comes before a record is read. The stamp is None for a release by
+    name, which writes done alone.
+    """
     if how is not None and how not in RELEASE_HOWS:
         raise ValueError("how is None, %s, not %r; nothing was released"
                          % (" or ".join(RELEASE_HOWS), how))
@@ -1842,34 +1928,185 @@ def release_hands(item, task, how=None, note=None, on=None, expect=None):
                          "row writes no date; nothing was released")
     if how == "dropped" and note is None:
         raise ValueError("dropping a row needs a note saying why; nothing was released")
-    stamp = _reask_stamp(on, "released") if how is not None else None
-    expect = _expect_shape(expect, "released")
-    key, path, rec, entry = _find_hands_entry(item, task, "releasing", "released")
-    _hold_to(key, task, entry, expect, "released")
-    already = entry.get("done") is True
-    if not already and how == "dropped" and entry.get("blocks") is not False:
+    return _reask_stamp(on, "released") if how is not None else None
+
+
+def _release_rules(key, task, entry, how):
+    """The rules the writer holds an open entry to whatever the caller passed.
+
+    A drop needs an entry whose blocks is exactly False and that was re-asked, and a
+    clear as a passed check needs a structured check. release_hands gives the reasons.
+    """
+    if how == "dropped" and entry.get("blocks") is not False:
         raise ValueError("the hands item %r on AB#%s blocks its run (blocks is %r), and "
                          "a blocking row is never dropped, only released by name; "
                          "nothing was released" % (task, key, entry.get("blocks")))
-    if not already and how == "dropped" and entry.get("reasked") in (None, ""):
+    if how == "dropped" and entry.get("reasked") in (None, ""):
         raise ValueError("the hands item %r on AB#%s was never re-asked, and a row is "
                          "dropped only after its re-ask has sat; nothing was released"
                          % (task, key))
-    if not already and how == "check" and not isinstance(entry.get("check"), dict):
+    if how == "check" and not isinstance(entry.get("check"), dict):
         raise ValueError("the hands item %r on AB#%s has no structured check (its check "
                          "is %r), so it cannot be released as a passed check; nothing "
                          "was released" % (task, key, entry.get("check")))
-    if not already:
-        entry["done"] = True
-        if how is not None:
-            entry["done_how"] = how
-            entry["done_on"] = stamp
-            entry["done_note"] = note
+
+
+def _mark_released(entry, how, stamp, note):
+    """Flip done on an open entry, and say how, when and why unless Jon named it."""
+    entry["done"] = True
+    if how is not None:
+        entry["done_how"] = how
+        entry["done_on"] = stamp
+        entry["done_note"] = note
+
+
+def _open_hands_copies(item, task):
+    """Every open entry carrying the task, one (path, rec, entry) per file, in record_files order.
+
+    The files are chosen the way _find_hands_entry chooses them: record_files(item), and
+    only a file whose body names this same item. A file holding more than one entry with
+    the task, open or done, raises for the reason _find_hands_entry gives, since which of
+    them is meant cannot be told from the name.
+    """
+    key = _key(item)
+    found = []
+    for path in record_files(item):
+        ok, rec = _read_json(path)
+        if not ok or not isinstance(rec, dict):
+            continue
+        if str(rec.get("item")).strip() != key:
+            continue
+        matches = [entry for entry in (rec.get("hands") or [])
+                   if isinstance(entry, dict) and entry.get("task") == task]
+        if len(matches) > 1:
+            raise ValueError("AB#%s carries %d hands items with the task %r in %s, so "
+                             "releasing by name would pick the wrong one. Give them "
+                             "distinct tasks; nothing was changed."
+                             % (key, len(matches), task, path.name))
+        if matches and matches[0].get("done") is not True:
+            found.append((path, rec, matches[0]))
+    return found
+
+
+def _as_read(rec):
+    """A record as one comparable string, so a file can be checked unchanged since it was read."""
+    return json.dumps(rec, sort_keys=True)
+
+
+def _match_expects(key, task, copies, expect):
+    """Pair each expect mapping with a distinct open copy that carries all its values.
+
+    expect is a list or tuple with one mapping per copy the caller read. A count that
+    differs, or a mapping that no copy left over carries, raises and writes nothing, so
+    a copy added or changed after the caller read the rows is never written blind.
+    """
+    if not isinstance(expect, (list, tuple)) or not all(
+            isinstance(one, dict) for one in expect):
+        raise ValueError("expect is a list of mappings, one for each copy the caller "
+                         "read, not %r; nothing was released" % (expect,))
+    if len(expect) != len(copies):
+        raise ValueError("the caller read %d open copies of the hands item %r on AB#%s "
+                         "and %d are open now; nothing was released"
+                         % (len(expect), task, key, len(copies)))
+
+    def carries(entry, wanted):
+        return all(_same(entry.get(field), value) for field, value in wanted.items())
+
+    # A bipartite matching by augmenting paths, which is polynomial. The backtracking
+    # search it replaced took 30 seconds for ten copies when one mapping matched none,
+    # measured on 2026-12-10, about ten times longer for each copy added.
+    fits = [[slot for slot, (_, _, entry) in enumerate(copies) if carries(entry, wanted)]
+            for wanted in expect]
+    holder = {}
+
+    def place(index, tried):
+        for slot in fits[index]:
+            if slot in tried:
+                continue
+            tried.add(slot)
+            if slot not in holder or place(holder[slot], tried):
+                holder[slot] = index
+                return True
+        return False
+
+    if not all(place(index, set()) for index in range(len(expect))):
+        raise ValueError("the open copies of the hands item %r on AB#%s are not the ones "
+                         "the caller read; nothing was released" % (task, key))
+
+
+def release_hands_all(item, task, how=None, note=None, on=None, expect=None):
+    """Mark every open copy of one hands item done, across the item's records, in one call.
+
+    Each run of an item used to write its hands again, so an item run four times carried
+    four open copies of one row, one in each archive, and release_hands, which marks one
+    entry, left the rest on the screen (jebskills issue 26). This closes them together,
+    and only when they are the same row: every open copy has to match the first through
+    same_hands_row, which lets precondition, since and reasked differ and nothing else.
+    Copies that differ in where, blocks or check raise, naming the first field that
+    differs, and are released one at a time by name with release_hands.
+
+    how, note and on are release_hands's, checked the same way before anything is read,
+    and every copy is held to the same writer rules: a drop needs each copy non-blocking
+    and re-asked, and a clear as a passed check needs a structured check. expect, when
+    given, is a list with one mapping per copy the caller read, such as hands_check
+    passes; the open copies are paired one to one with those mappings, and a count or
+    a value that does not match raises. Every check is made before the first file is
+    written, so a refusal changes nothing. The writes are one file at a time, and each
+    file is read again just before its write and left alone if it changed since the
+    first read, so a row another session appended in between is never written over. A
+    write that fails part way that way, or because another program holds the file open,
+    leaves the earlier copies done and raises RuntimeError saying how many it closed;
+    the copies still open are the same row, and the next call closes them.
+
+    No open copy at all is not a failure when a done one exists: the answer then has
+    already_done true and an empty released list, for the reason release_hands gives.
+    No copy anywhere raises as release_hands does.
+
+    Returns the item, the task, already_done, and released, one dict per copy written
+    with its path, whether that file is an archive, and the entry.
+    """
+    stamp = _release_stamp(how, note, on)
+    key = _key(item)
+    copies = _open_hands_copies(item, task)
+    if not copies:
+        _find_hands_entry(item, task, "releasing", "released")
+        if expect is not None:
+            _match_expects(key, task, copies, expect)
+        return {"item": key, "task": task, "already_done": True, "released": []}
+    first = copies[0][2]
+    for path, _, entry in copies[1:]:
+        if not same_hands_row(first, entry):
+            fields = sorted((set(first) | set(entry)) - set(SAME_ROW_IGNORES))
+            differs = next(field for field in fields
+                           if not _same(first.get(field), entry.get(field)))
+            raise ValueError("the open copies of the hands item %r on AB#%s differ in %s "
+                             "(%r in %s, %r in %s), so they are not one row; release "
+                             "them one at a time by name. Nothing was released."
+                             % (task, key, differs, first.get(differs), copies[0][0].name,
+                                entry.get(differs), path.name))
+    if expect is not None:
+        _match_expects(key, task, copies, expect)
+    for _, _, entry in copies:
+        _release_rules(key, task, entry, how)
+    for path, _, _ in copies:
         _refuse_real_store(path)
-        _write_at(path, rec)
-    return {"item": key, "path": str(path),
-            "archived": path.parent == FINISHED_DIR,
-            "already_done": already, "entry": entry}
+    read = [_as_read(rec) for _, rec, _ in copies]
+    released = []
+    for (path, rec, entry), was in zip(copies, read):
+        try:
+            ok, now = _read_json(path)
+            if not ok or _as_read(now) != was:
+                raise ValueError("%s changed after it was read" % (path.name,))
+            _mark_released(entry, how, stamp, note)
+            _write_at(path, rec)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("closed %d of the %d open copies of the hands item %r on "
+                               "AB#%s, then stopped: %s. The copies still open are the "
+                               "same row and the next call closes them."
+                               % (len(released), len(copies), task, key, exc)) from exc
+        released.append({"path": str(path), "archived": path.parent == FINISHED_DIR,
+                         "entry": entry})
+    return {"item": key, "task": task, "already_done": False, "released": released}
 
 
 def _reask_stamp(on, done="re-asked"):

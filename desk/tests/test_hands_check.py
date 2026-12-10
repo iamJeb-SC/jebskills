@@ -992,3 +992,103 @@ def test_a_key_no_record_carries_is_reported_as_unmatched(tree):
     out = hands_check.check(["96100", "96100.0", "9610"], today=TODAY)
     assert out["lines"] == ["no record for 9610", "no record for 96100.0"]
     assert out["unmatched"] == 2 and out["errors"] == 0
+
+
+# --- Issue 26: one row open in several records of the item. ---
+
+def _install(there, since, precondition, **extra):
+    """The checkswap install row as add_hands stores it: non-blocking, check normalised."""
+    row = _hand("install checkswap", since=since, blocks=False,
+                check=run_record.check_shape({"kind": "path_exists", "path": str(there)}),
+                precondition=precondition)
+    row.update(extra)
+    return row
+
+
+def _four_copies(item, there, **extra):
+    stamps = ["20261202-175045-083071", "20261202-195712-066696",
+              "20261202-220321-351553", "20261203-004011-332335"]
+    return [_put(item, [_install(there, _ago(19 - n), "pulled to commit %d" % n, **extra)],
+                 stamp=stamp) for n, stamp in enumerate(stamps)]
+
+
+def test_one_row_open_in_four_records_clears_in_one_pass(tree, tmp_path):
+    there = tmp_path / "checkswap.md"
+    there.write_text("x", encoding="utf-8")
+    paths = _four_copies("94007", there)
+    out = hands_check.check({"94007"}, today=TODAY)
+    assert out["lines"] == ["cleared AB#94007: install checkswap (in 4 records)"]
+    assert out["cleared"] == 4 and out["errors"] == 0
+    for path in paths:
+        entry = _entries(path)[0]
+        assert entry["done"] is True and entry["done_how"] == "check"
+        assert entry["done_on"] == TODAY.isoformat()
+    assert store.hands({"94007"}) == []
+
+
+def test_a_dry_run_says_it_would_clear_every_copy_and_writes_nothing(tree, tmp_path):
+    there = tmp_path / "checkswap.md"
+    there.write_text("x", encoding="utf-8")
+    paths = _four_copies("94007", there)
+    before = [path.read_bytes() for path in paths]
+    out = hands_check.check({"94007"}, today=TODAY, write=False)
+    assert out["lines"] == ["would have cleared AB#94007: install checkswap (in 4 records)"]
+    assert [path.read_bytes() for path in paths] == before
+
+
+def test_copies_whose_check_fails_are_left_alone(tree, tmp_path):
+    paths = _four_copies("94007", tmp_path / "missing.md")
+    before = [path.read_bytes() for path in paths]
+    out = hands_check.check({"94007"}, today=TODAY)
+    assert len(out["lines"]) == 1
+    assert out["lines"][0].startswith("could not check AB#94007: install checkswap "
+                                      "(open in 4 records")
+    assert [path.read_bytes() for path in paths] == before
+
+
+def test_copies_that_are_not_one_row_are_never_probed_or_written(tree, tmp_path,
+                                                                 monkeypatch):
+    there = tmp_path / "checkswap.md"
+    there.write_text("x", encoding="utf-8")
+    first = _put("94007", [_install(there, _ago(9), None)], stamp="20261001-000000-000001")
+    second = _put("94007", [_install(there, _ago(8), None, blocks=True)],
+                  stamp="20261002-000000-000001")
+    ran = []
+    monkeypatch.setattr(hands_check, "run_check", lambda *a, **k: ran.append(a) or
+                        ("pass", "ok"))
+    before = (first.read_bytes(), second.read_bytes())
+    out = hands_check.check({"94007"}, today=TODAY)
+    assert ran == []
+    assert out["lines"][0].startswith("could not check AB#94007: install checkswap "
+                                      "(open in 2 records")
+    assert (first.read_bytes(), second.read_bytes()) == before
+
+
+def test_a_copy_added_while_the_pass_ran_stops_the_clear(tree, tmp_path, monkeypatch):
+    there = tmp_path / "checkswap.md"
+    there.write_text("x", encoding="utf-8")
+    paths = _four_copies("94007", there)
+    extra = _put("94007", [], stamp="20261204-000000-000001")
+    real = hands_check.run_check
+
+    def another_run_finishes_mid_pass(check, **kwargs):
+        data = json.loads(extra.read_text(encoding="utf-8"))
+        data["hands"] = [_install(there, _ago(1), "pulled to commit 9")]
+        extra.write_text(json.dumps(data), encoding="utf-8")
+        return real(check, **kwargs)
+    monkeypatch.setattr(hands_check, "run_check", another_run_finishes_mid_pass)
+    before = [path.read_bytes() for path in paths]
+    out = hands_check.check({"94007"}, today=TODAY)
+    assert out["lines"][0].startswith("could not write AB#94007: install checkswap")
+    assert out["cleared"] == 0 and out["errors"] == 1
+    assert [path.read_bytes() for path in paths] == before
+    assert _entries(extra)[0]["done"] is False
+
+
+def test_a_probe_error_on_copies_gets_its_own_line(tree, tmp_path, monkeypatch):
+    paths = _four_copies("94007", tmp_path / "x.md")
+    monkeypatch.setattr(hands_check, "run_check", lambda *a, **k: ("error", "boom"))
+    before = [path.read_bytes() for path in paths]
+    out = hands_check.check({"94007"}, today=TODAY)
+    assert out["lines"] == ["could not check AB#94007: install checkswap (boom)"]
+    assert [path.read_bytes() for path in paths] == before
