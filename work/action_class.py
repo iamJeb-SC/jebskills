@@ -263,6 +263,20 @@ SCRIPT_RUNNERS = {"powershell", "pwsh", "py", "python", "python3", "node", "bash
                   "sh", "zsh", "cmd", "dotnet", "deno", "ruby", "perl", "php",
                   "cscript", "wscript", "wsl", "invoke-item", "start-process",
                   "uv", "ipython", "pipx"}
+# The site's committed read-only query helpers, by absolute path: scripts whose own guard
+# refuses anything but one SELECT. Their source names the production hosts and holds the
+# mutation words in that guard, so reading it as a deploy made `py dwq.py --help` a
+# production write. See is_read_helper for which copies count.
+READ_HELPERS = tuple(str(value).strip() for value in
+                     siteconfig.get("production.read_helpers", []) or () if str(value).strip())
+# The pytest options that load code no test path names besides -p and an @ argument file,
+# which pytest_test_run looks for word by word: another config file or rootdir and an ini
+# override. A pytest run carrying one is read the way any other run is, test files included.
+_PYTEST_LOADS_UNNAMED = re.compile(
+    r"(?:^|\s)(?:--pyargs|--rootdir|--confcutdir|-c|-o|--override-ini)(?:[=\s]|$)", re.I)
+# The same through the environment, looked for anywhere in the command, since an export in an
+# earlier segment reaches the pytest run after it.
+_PYTEST_ENVIRONMENT = re.compile(r"PYTEST_ADDOPTS|PYTEST_PLUGINS", re.I)
 # Where a script sits when it is this gate's own code or its tests. Those files quote
 # production hosts and mutation words as evidence in comments and fixtures, so reading
 # them as if they were a deploy made `pytest tests/test_action_class.py` ask for a
@@ -1279,7 +1293,7 @@ def _script_path(raw, cwd):
     return None
 
 
-def script_text(segment, cwd):
+def script_text(segment, cwd, tests_exempt=False):
     """The text of every script a segment names, and whether one could not be read.
 
     Returns the concatenation rather than a class, because a deploy splits the evidence
@@ -1290,6 +1304,10 @@ def script_text(segment, cwd):
     A file that exists but cannot be read is reported separately so the caller can fail
     closed on it. A file that does not resolve is skipped, which is the same answer the
     gate gave before this existed.
+
+    A site read helper is skipped too, see is_read_helper, and with tests_exempt, which the
+    caller sets for a pytest segment only, so is a file under a tests folder; see
+    pytest_test_run.
     """
     chunks, unreadable = [], False
     for raw in script_references(segment):
@@ -1300,6 +1318,8 @@ def script_text(segment, cwd):
             # This gate's own source and tests quote production hosts and mutation
             # words as evidence, so reading them as a deploy made running the gate's
             # own test file ask for a production approval.
+            continue
+        if (tests_exempt and under_a_tests_folder(path)) or is_read_helper(path):
             continue
         text = read_text_file(path)
         if text is None:
@@ -1766,7 +1786,7 @@ def segment_runs_scripts(parts):
     return False
 
 
-def _classify_script(segment, cwd):
+def _classify_script(segment, cwd, tests_exempt=False):
     """The class a segment earns from the scripts it runs rather than from its own words.
 
     Deliberately blunt in one direction. A script naming a production host anywhere in
@@ -1777,7 +1797,7 @@ def _classify_script(segment, cwd):
     One level only. The script's own segments are classified without a cwd, so a script
     that runs another script does not open a second round of file reads.
     """
-    text, unreadable = script_text(segment, cwd)
+    text, unreadable = script_text(segment, cwd, tests_exempt)
     return _classify_script_body(text, unreadable)
 
 
@@ -1796,7 +1816,8 @@ def _writer_index(ordered, cwd):
     return index
 
 
-def _classify_split_evidence(ordered, index, words, expanded, cwd, cache, refs):
+def _classify_split_evidence(ordered, index, words, expanded, cwd, cache, refs,
+                              tests_exempt=False):
     """The class a deploy earns when its evidence sits in two places: the script this segment runs
     names a file that does not exist yet, an earlier segment copies, moves or redirects it into
     place, and the file it came from holds the statement. Master read the whole line and found it;
@@ -1818,7 +1839,9 @@ def _classify_split_evidence(ordered, index, words, expanded, cwd, cache, refs):
         sources.extend(range(index - len(_pipe_producers(ordered, index)), index))
     if not sources:
         return None
-    own, unreadable = script_text(expanded, cwd)
+    # Only the runner's own text takes the pytest exemption. The segment that writes the file
+    # is read in full, so a test file copied in from a script elsewhere is read as that script.
+    own, unreadable = script_text(expanded, cwd, tests_exempt)
     extra = []
     for at in dict.fromkeys(sources):
         text, bad = script_text(ordered[at].raw, cwd)
@@ -2143,11 +2166,15 @@ def _classify_tool(tool, tool_input, cwd=""):
             # A cd comes before a script named by a relative path, so the directory it is
             # looked for in cannot be told, which reads like a script that cannot be read.
             unknown_runner = True
-        found.add(_classify_script(expanded, cwd))
+        # A pytest run is classed by its own words: its test files and fixtures quote production
+        # hosts and mutation words as evidence. Only this segment and only files under a tests
+        # folder; see pytest_test_run.
+        tests_exempt = pytest_test_run(words, expanded, command)
+        found.add(_classify_script(expanded, cwd, tests_exempt))
         # The operand whatever it is called, the -m module and the modules a -c program imports are
         # read as scripts as well, and so is the file an earlier segment wrote that this one names.
         for path, already_read in operand_files(words, cwd, operands=operands):
-            if already_read:
+            if already_read or (tests_exempt and under_a_tests_folder(path)):
                 continue
             body = read_text_file(path)
             found.add(_classify_script_body(body or "", body is None))
@@ -2166,7 +2193,8 @@ def _classify_tool(tool, tool_input, cwd=""):
                         if not is_gate_source(path, _CTX.get("worktree")):
                             body = read_text_file(path)
                             found.add(_classify_script_body(body or "", body is None))
-        found.add(_classify_split_evidence(ordered, index, words, expanded, cwd, evidence_cache, refs))
+        found.add(_classify_split_evidence(ordered, index, words, expanded, cwd, evidence_cache, refs,
+                                           tests_exempt))
         runners.append((index, cwd, expanded))
         if _takes_its_script_from_elsewhere(words):
             if segment.after in ("$(", "`") and segment.before != "`":
@@ -2560,7 +2588,8 @@ def operand_files(words, cwd, worktree=None, operands=None):
         for nested in _imported_files(python_imports(body), bases):
             if nested not in out and not _is_gate_module(nested):
                 out.append(nested)
-    return [(path, path in read) for path in out[:_MAX_OPERAND_FILES]]
+    # A read helper is followed for what it imports, which is read, and is not read itself.
+    return [(path, path in read) for path in out[:_MAX_OPERAND_FILES] if not is_read_helper(path)]
 
 
 _FILE_PRINTERS = {"cat", "type", "get-content", "gc", "more", "head", "tail"}
@@ -3244,6 +3273,120 @@ def _unchanged_in_git(worktree, path):
         return clean.returncode == 0
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
+
+
+def _checkout_of(path):
+    """(top folder, common git folder) of the git checkout a file sits in, both resolved, or None.
+
+    Two worktrees of one repository share the common folder, which is how a worktree copy of a
+    file is told from a copy in some other checkout.
+    """
+    folder = Path(path).parent
+    try:
+        done = subprocess.run(["git", "-C", str(folder), "rev-parse", "--show-toplevel",
+                               "--git-common-dir"], capture_output=True, text=True, timeout=10)
+        lines = [line.strip() for line in done.stdout.splitlines() if line.strip()]
+        if done.returncode != 0 or len(lines) != 2:
+            return None
+        common = Path(lines[1])
+        if not common.is_absolute():
+            common = folder / common
+        return Path(lines[0]).resolve(), common.resolve()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _bytes_of(path):
+    """A file's bytes up to the script read cap and one more, or None when it cannot be read."""
+    try:
+        with Path(path).open("rb") as handle:
+            return handle.read(SCRIPT_READ_BYTES + 1)
+    except OSError:
+        return None
+
+
+def is_read_helper(path):
+    """Whether a file is one of the site's read-only query helpers, which a script scan leaves unread.
+
+    production.read_helpers lists them by absolute path. A file counts when it is one of them, or
+    sits at the same place in another worktree of the same repository, and only while each listed
+    helper of that repository is tracked and unchanged against HEAD and the checkout holding this
+    file has a byte for byte copy of every one of them. All of them and not this one alone, because
+    one helper loads another from beside it. A file of the same name anywhere else, or one a run has
+    edited, is read like any other script. Every failure answers False, which reads the file.
+    """
+    if not READ_HELPERS:
+        return False
+    try:
+        target = Path(path).resolve()
+        listed = [Path(entry).resolve() for entry in READ_HELPERS if os.path.isabs(entry)]
+    except (OSError, ValueError):
+        return False
+    if not any(os.path.normcase(helper.name) == os.path.normcase(target.name)
+               for helper in listed) or not target.is_file():
+        return False
+    here = _checkout_of(target)
+    if here is None:
+        return False
+    top, common = here
+    try:
+        relative = os.path.normcase(os.path.relpath(str(target), str(top)))
+    except ValueError:
+        return False
+    matched = False
+    for helper in listed:
+        place = _checkout_of(helper)
+        if place is None or os.path.normcase(str(place[1])) != os.path.normcase(str(common)):
+            continue
+        try:
+            helper_relative = os.path.relpath(str(helper), str(place[0]))
+        except ValueError:
+            return False
+        if not _unchanged_in_git(place[0], helper):
+            return False
+        original = _bytes_of(helper)
+        if original is None or _bytes_of(top / helper_relative) != original:
+            return False
+        matched = matched or os.path.normcase(helper_relative) == relative
+    return matched
+
+
+def under_a_tests_folder(path):
+    """Whether a file sits anywhere below a folder named tests."""
+    try:
+        parts = Path(path).resolve().parts[:-1]
+    except (OSError, ValueError):
+        return False
+    return any(part.lower() == "tests" for part in parts)
+
+
+def pytest_test_run(words, raw, command=""):
+    """Whether a segment is a pytest run whose files under a tests folder are left unread.
+
+    Test files and their fixtures quote production hosts beside EXEC and usp_ text as evidence,
+    so reading them as a deploy made running a suite a production write. A pytest run, `py -m
+    pytest` or `pytest` itself, is therefore classed by its own words for those files; a file it
+    names outside a tests folder is still read, and so is the code a test file imports from outside
+    one. A run that loads code no test path names, with -p, an @ argument file, --pyargs, -c,
+    --rootdir, --confcutdir or -o in the segment, or the PYTEST_ADDOPTS and PYTEST_PLUGINS variables
+    anywhere in the command, gets no exemption, and -p no:name, which only switches a plugin off,
+    does not count. Any other runner executing a file under tests, `py tests/do_thing.py`, is
+    read as before.
+    """
+    words = [str(word) for word in words]
+    module, _program_text = _python_flags(words)
+    head, _index = segment_head(words)
+    if module != "pytest" and _program(head or "") != "pytest":
+        return False
+    for at, word in enumerate(words):
+        if word.startswith("@") and len(word) > 1:
+            return False
+        if word == "-p" and (at + 1 >= len(words) or not words[at + 1].startswith("no:")):
+            return False
+        if word.startswith("-p") and len(word) > 2 and word[2] != "-" and not word.startswith("-pno:"):
+            return False
+    return not (_PYTEST_LOADS_UNNAMED.search(" " + str(raw or ""))
+                or _PYTEST_ENVIRONMENT.search(str(raw or "") + " " + str(command or "")))
 
 
 def under_tooling_dir(path_text, cwd):
