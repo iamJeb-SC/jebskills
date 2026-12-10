@@ -13,6 +13,7 @@ A desk root with no remote. The check and the close commit the concern, and the 
 already kept the push for a root that has an origin, which these tests hold in place.
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -37,12 +38,23 @@ PLAIN_SENTENCE = ("Pass exactly one of `group`, a worktree group's node id, and 
 PUSH_SENTENCE = ('Push with `git -C "<desk-root>" push` only when `git -C "<desk-root>" '
                  'remote` lists `origin`.')
 
-# What the file may weigh as it sits in a Windows checkout, with CRLF line ends.
-SKILL_BYTES = 48882
+# What the file may weigh as it sits in a Windows checkout, with CRLF line ends, measured
+# after the rarely run branches moved into reference/ on 2026-12-10.
+SKILL_BYTES = 35904
 
 
 def text():
-    return SKILL.read_text(encoding="utf-8")
+    return skill_and_reference_text(DESK)
+
+
+def skill_and_reference_text(desk):
+    """SKILL.md followed by every reference file a trigger line in it names, in the order
+    named. A block moved out of SKILL.md into the file its trigger reads is still held to
+    what it says, and a trigger naming a file that is not there fails the read."""
+    said = (desk / "SKILL.md").read_text(encoding="utf-8")
+    named = dict.fromkeys(re.findall(r"`reference/([A-Za-z0-9_-]+\.md)`", said))
+    return "\n\n".join([said] + [(desk / "reference" / name).read_text(encoding="utf-8")
+                                  for name in named])
 
 
 def test_a_missing_site_file_is_a_stop_and_the_two_placeholders_read_as_they_did():

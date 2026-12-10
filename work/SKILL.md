@@ -29,9 +29,9 @@ A brief that names a desk session anywhere in it, a name and bracketed ref off t
 
 `AB#<n>` or a bare number: `ado_read.read_item(n)` raises `SystemExit` (`except Exception` misses it) if the item is not Jon's. `ado_read.parent_chain(n)` returns ancestor ids only, nearest first; read each with `ado_read.read_item(id, check_owner=False)`. Then `ado_read.comments(n)`. Text after the identifier is source material, not a second item.
 
-Call `run_record.load(item)` and `run_record.load_all()`. A live record for this item (`run_record.is_live(rec)`) means the run is under way: read it, never start a second. `run_record.start` refuses a second record for an item, so finish an old one at done, orphaned or stale with `run_record.finish(item)` first; a follow-up after finish starts a new record. To pick up a dead run's tree, start a new record and `set_worktree` to it after checking its `git status`.
+Call `run_record.load(item)` and `run_record.load_all()`.
 
-Resuming after a gap or a restart: `run_record.touch(item)` first, which moves the record onto this session and reopens an orphaned one at its old phase.
+A record for this item already exists, live or finished, or the run resumes after a gap or a restart: read `reference/existing-record.md` and follow it.
 
 Repository: site reference `repositories.md` chooses it; without one it is the repository the brief names or the session stands in. Unclear from the item and parents: a gate question.
 
@@ -100,15 +100,7 @@ Order: worktree cut, `run_record.set_worktree`, `run_record.request_classes(item
 
 The ask, with no desk address: read `reference/fenced-ask.md` and send the fenced message it sets out. With a desk address: send the desk the structured block in `reference/desk-station.md`. Either way, then stop and wait. An answer that sounds like permission without the word gets the ask again, saying it read as agreement but is not the grant.
 
-### How a production write is classed
-
-Classes: `azure-mutate`, `prod-write`, `preprod-write`, `workspace-publish`, `default-branch-push`, `grant`, `outbound-message`, `mcp-write`, `salesforce-write`. `preprod-write` needs no word: it goes through and is logged on the record as `preprod_writes`.
-
-A host in the site file's `production.hosts` is `prod-write` always; with none listed, no host is. Only a host also in `production.preprod_hosts` is relaxed, outside the schemas `production.always` lists for it: `prod-write` when the object has report-facing or unmeasured readers, `preprod-write` when nobody reads it.
-
-Any write to a relaxed host (sqlcmd, a script, an exec): read `reference/sqlcmd-and-store-fence.md` before naming its class or asking for the word. A brief whose `## Production` section lists a pre-production declaration, or an object on a relaxed host that comes back unmeasured: read `reference/preprod-declarations.md`.
-
-While a run is live the gate denies any command reaching the state store's writers or files, and any change under `<tooling>\work` (this file and `reference/` included) or to Jon's `settings.json`; no word opens it, and changing the gate is a conversation with Jon. A command running a script is denied when the script cannot be found at gate time, so write it in an earlier call and name it by an absolute literal path. Any other interpreter-led denial: read `reference/sqlcmd-and-store-fence.md`.
+A write to a production or pre-production host, a brief with a `## Production` section, a script the run writes and then runs, any command the gate denies, or before naming any class for `request_classes`: read `reference/production-classes.md` and follow it.
 
 ## Write back
 
@@ -148,11 +140,7 @@ Four things bring Jon back mid-run, each an `ado_write.post_comment` comment men
 
 Ready for review: once, when the completion report lands.
 
-Blocked on a decision: the moment one only Jon can make comes up (a gap list too long to build past, a defect that survived two fixes, a recon contradiction that invalidates the scope). Name the decision, never "need input." With a desk address, send the decision to the desk as `reference/desk-station.md` says and wait there.
-
-Expired credential: `ERROR: The requested resource requires user authentication` from `az boards` or `az repos`, or a `PolicyUnknown` naming an az failure. Stop and read `reference/credential-expiry.md`; never run `az login` yourself.
-
-Waiting on a production approval: an unnamed class turned up and stops the run, never worked around. Name the class and action, post it, ask as "Asking for the word" sets out, and wait.
+Blocked on a decision only Jon can make, an expired credential (`ERROR: The requested resource requires user authentication` or `PolicyUnknown` mid-run), or an unnamed class that stops the run: read `reference/mid-run-pings.md` and follow it.
 
 ## Report
 

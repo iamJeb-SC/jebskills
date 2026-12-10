@@ -1,0 +1,1 @@
+A verdict Jon overrules is written back with `threads.append_ruling(key, text, inputs=[{"name": ..., "value": ..., "measured": ...}])`, carrying the measurement it disputes and the condition that would make the refutation real again, and every later falsifier brief in that thread carries it as a known false positive.

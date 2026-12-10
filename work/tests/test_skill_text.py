@@ -28,9 +28,9 @@ SKILL_TEXT = [SKILL] + PROFILES + REFERENCE
 SITE_REFERENCE = Path("C:/Git/PowerBI/_Tooling/jebskills-site/reference")
 SITE_FOLDER_ENV = "WORK_TEST_SITE_FOLDER"
 
-# What SKILL.md weighed, with the CRLF line ends a checkout gives it on Windows, before the
-# tracker moved to site config. It may not grow past that.
-SKILL_BYTES = 20097
+# What SKILL.md weighed, with the CRLF line ends a checkout gives it on Windows, after three
+# more rare branches moved into reference/ on 2026-12-10. It may not grow past that.
+SKILL_BYTES = 17981
 
 IDENTIFIERS = re.compile(
     r"jon\.eberly|sevencorners|prddb09|sdproddw|scprod|aqprodintegrations|prdsql"
@@ -115,10 +115,14 @@ def test_every_reference_file_the_skill_text_points_at_exists():
         text = re.sub(r"site reference `[^`]+`", "", read(path))
         for name in re.findall(r"`([A-Za-z0-9_-]+\.md)`", text):
             assert name in held or name in NOT_REFERENCE, (path.name, name)
+        # A block moved out of the skill keeps its pointers as the skill wrote them.
+        for name in re.findall(r"`reference/([A-Za-z0-9_-]+\.md)`", text):
+            assert name in held, (path.name, name)
     # Every reference file is reached from the skill or from a neighbour.
     named = set(pointed)
     for path in REFERENCE:
         named |= set(re.findall(r"`([A-Za-z0-9_-]+\.md)`", read(path)))
+        named |= set(re.findall(r"`reference/([A-Za-z0-9_-]+\.md)`", read(path)))
     assert held <= named, sorted(held - named)
 
 

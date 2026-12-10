@@ -796,9 +796,15 @@ def test_minor_decide_reads_its_identity_from_arguments_not_the_environment(monk
 
 
 def test_minor_the_skill_closes_a_node_with_the_node_flag(monkeypatch):
+    import re
     from pathlib import Path
     import closeout
-    text = (Path(strays.__file__).parent / "SKILL.md").read_text(encoding="utf-8")
+    desk = Path(strays.__file__).parent
+    said = (desk / "SKILL.md").read_text(encoding="utf-8")
+    # SKILL.md and every reference file a trigger line in it names, in the order named.
+    named = dict.fromkeys(re.findall(r"`reference/([A-Za-z0-9_-]+\.md)`", said))
+    text = "\n\n".join([said] + [(desk / "reference" / name).read_text(encoding="utf-8")
+                                  for name in named])
     # The close line is built in closeout now, and the skill only names the call.
     assert "closeout.py close-line <key> --listing" in text
     assert "close <node id>" not in text

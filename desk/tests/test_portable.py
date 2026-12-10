@@ -814,7 +814,18 @@ def test_the_posix_fake_catches_a_module_that_needs_windows_to_load(tmp_path, bo
 
 def _portable_files():
     code = [p for p in DESK.iterdir() if p.suffix in (".py", ".ps1", ".cmd")]
-    return sorted(code) + [DESK / "SKILL.md", DESK / "desk-board" / "SKILL.md"]
+    return (sorted(code) + [DESK / "SKILL.md", DESK / "desk-board" / "SKILL.md"]
+            + sorted((DESK / "reference").glob("*.md")))
+
+
+def skill_and_reference_text(desk):
+    """SKILL.md followed by every reference file a trigger line in it names, in the order
+    named. A block moved out of SKILL.md into the file its trigger reads is still held to
+    what it says, and a trigger naming a file that is not there fails the read."""
+    said = (desk / "SKILL.md").read_text(encoding="utf-8")
+    named = dict.fromkeys(re.findall(r"`reference/([A-Za-z0-9_-]+\.md)`", said))
+    return "\n\n".join([said] + [(desk / "reference" / name).read_text(encoding="utf-8")
+                                  for name in named])
 
 
 def test_the_identifier_pattern_finds_what_it_is_looking_for():
@@ -861,6 +872,7 @@ def test_the_skill_text_names_the_tooling_and_desk_root_by_placeholder():
     assert "install.tooling_root" in text and "site.json" in text
     assert "<desk-root>" in text and "desk.root" in text
     assert DRIVE_PATH.search(text) is None
+    assert DRIVE_PATH.search(skill_and_reference_text(DESK)) is None
     assert DRIVE_PATH.search((DESK / "desk-board" / "SKILL.md").read_text(encoding="utf-8")) is None
     board_skill = (DESK / "desk-board" / "SKILL.md").read_text(encoding="utf-8")
     assert 'cmd //c "<tooling>/desk/launch-board.cmd" web' in board_skill
@@ -869,13 +881,14 @@ def test_the_skill_text_names_the_tooling_and_desk_root_by_placeholder():
 
 def test_the_skill_text_is_no_larger_than_it_was():
     """It is the largest file a desk loads, so it may not grow. Counted with the line
-    endings it is committed with, which is how 48,669 was measured at the baseline."""
+    endings it is committed with, which is how 35,715 was measured after the rarely run
+    branches moved into reference/ on 2026-12-10."""
     data = (DESK / "SKILL.md").read_bytes().replace(b"\r\n", b"\n")
-    assert len(data) <= 48669
+    assert len(data) <= 35715
 
 
 def test_the_check_step_ends_with_the_same_commit_the_close_makes():
-    text = (DESK / "SKILL.md").read_text(encoding="utf-8")
+    text = skill_and_reference_text(DESK)
     check = text[text.index("`/desk check` re-reads"):text.index("`/desk close` closes the concern, not")]
     assert "status --porcelain" in check and "commit" in check
     assert 'add -- "<concern>"' in text and "never `add -A`" in text
