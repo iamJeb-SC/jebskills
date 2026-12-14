@@ -159,7 +159,7 @@ Leave `--site` off on a machine that has no site. The skill text is read through
 
 ## Running the tests
 
-There are four pytest suites and the tone lint's own test script. Run each one by itself, never as one `pytest` from the top of the repository, because two of the suites are packages with the same name.
+There are five pytest suites and the tone lint's own test script. Run each one by itself, never as one `pytest` from the top of the repository, because two of the suites are packages with the same name.
 
 ```
 py -X utf8 -m pytest <repo>/tests -q -p no:cacheprovider
@@ -175,6 +175,10 @@ py -X utf8 -m pytest <repo>/desk/tests -q -p no:cacheprovider
 
 ```
 py -X utf8 -m pytest <repo>/scripts/tests -q -p no:cacheprovider
+```
+
+```
+py -X utf8 -m pytest <repo>/brief/tests -q -p no:cacheprovider
 ```
 
 ```

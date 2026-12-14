@@ -255,6 +255,7 @@ REACHING = [
     ["ado_read", "read_item", [94266], {"check_owner": False}],
     ["ado_read", "parent_chain", [94266], {}],
     ["ado_read", "comments", [94266], {}],
+    ["ado_read", "identity", ["someone@example.com"], {}],
     ["ado_write", "write_scope", [94266, "<p>object: x</p>", 1], {}],
     ["ado_write", "add_tag", [94266, "spec-agreed"], {}],
     ["ado_write", "remove_tag", [94266, "spec-agreed"], {}],
@@ -272,10 +273,10 @@ REACHING = [
 ]
 
 # The public functions that reach nothing: they work on what they are handed.
-PURE = {"ado_read": {"scope_field", "assert_owned", "require_tracker"},
+PURE = {"ado_read": {"scope_field", "assert_owned", "require_tracker", "vssps_base"},
         "ado_write": {"splice_block", "merge_tags", "split_tag", "assert_state_valid",
                       "visible_length", "refuse_unless_plain", "refuse_over_cap",
-                      "refuse_uat_over_hands"}}
+                      "refuse_uat_over_hands", "mention_html"}}
 
 REFUSALS = WATCH + r"""
 import inspect

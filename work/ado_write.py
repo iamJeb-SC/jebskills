@@ -363,21 +363,55 @@ def visible_length(text):
     return len(html.unescape(_TAG.sub("", text or "")).strip())
 
 
+# The tags that end a line a reader sees. They become line breaks in the text the lint
+# reads, so two paragraphs are not run together into one line.
+_BREAK = re.compile(r"</(?:blockquote|div|h[1-6]|li|p|pre|tr)\s*>|<br\s*/?>", re.I)
+
+
+def _lint_text(text):
+    """What a reader sees, for the lint: tags stripped, entities decoded, blocks on lines
+    of their own. Plain text with no markup and no entities comes back as it was sent."""
+    return html.unescape(_TAG.sub("", _BREAK.sub("\n\n", text or "")))
+
+
+_GUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
+
+
+def mention_html(guid, name):
+    """The anchor that mentions one person in a comment and notifies them.
+
+    This is the form measured to notify on 2026-09-09. A plain @mailbox in the text is
+    stripped by Azure DevOps and notifies nobody. The guid is the person's tracker
+    identity, from ado_read.identity, and anything not shaped like one is refused.
+    """
+    guid = str(guid or "").strip()
+    if not _GUID.fullmatch(guid):
+        raise SystemExit("refusing to build a mention: %r is not an identity guid" % (guid,))
+    return ('<a href="#" data-vss-mention="version:2.0,%s">@%s</a>'
+            % (guid, html.escape(str(name or ""))))
+
+
 def post_comment(item, text, max_chars=None):
-    """Post a comment, linted as prose, and raise unless it landed whole.
+    """Post a comment, linted as prose, and raise unless it landed whole. Returns the
+    comment as Azure DevOps stored it.
 
     max_chars caps the visible text, counted by visible_length, and an over-long comment
     is refused before the item is even read. It is optional and no caller passes it by
     default; the skill's gap comment and completion report pass 1200.
+
+    The lint reads what a reader sees, so a mention anchor's markup is not read as prose.
+    Whether the comment landed whole is judged on visible length too, because Azure DevOps
+    may rewrite the markup it is sent.
     """
     ado_read.require_tracker("ado_write.post_comment")
     refuse_over_cap(text, max_chars)
-    refuse_unless_plain(text, "prose", "post", "the comment body")
+    refuse_unless_plain(_lint_text(text), "prose", "post", "the comment body")
     raw = ado_read.read_item(item)
     tok = ado_read.token()
     url = ("%s%s/_apis/wit/workItems/%s/comments?api-version=%s"
            % (ado_read.ORG, urllib.parse.quote(raw["project"]), item, ado_read.COMMENTS_API))
     landed = ado_read.request(url, tok, method="POST", body={"text": text},
                               content_type="application/json")
-    if len(landed.get("text", "").strip()) < len(text.strip()):
+    if visible_length(landed.get("text", "")) < visible_length(text):
         raise SystemExit("comment landed truncated")
+    return landed

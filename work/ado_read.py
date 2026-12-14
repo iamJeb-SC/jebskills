@@ -138,6 +138,44 @@ def parent_chain(item):
     return chain
 
 
+def vssps_base(org=None):
+    """The identity service address for an organisation url, with no slash at the end.
+
+    https://<acct>.visualstudio.com/ becomes https://<acct>.vssps.visualstudio.com and
+    https://dev.azure.com/<acct>/ becomes https://vssps.dev.azure.com/<acct>. Any other
+    shape raises, since a guessed host would send the token somewhere it does not belong.
+    """
+    text = str(org if org is not None else ORG or "").strip().rstrip("/")
+    parts = urllib.parse.urlsplit(text)
+    host = parts.netloc.lower()
+    path = parts.path.strip("/")
+    if parts.scheme == "https" and host.endswith(".visualstudio.com") and not path:
+        account = host[:-len(".visualstudio.com")]
+        if account and "." not in account:
+            return "https://%s.vssps.visualstudio.com" % account
+    if parts.scheme == "https" and host == "dev.azure.com" and path and "/" not in path:
+        return "https://vssps.dev.azure.com/%s" % path
+    raise SystemExit("cannot work out the identity service for the tracker address %r"
+                     % (text,))
+
+
+def identity(email):
+    """The tracker identity behind one mailbox, as {"id": guid, "name": display name}.
+
+    Exactly one match is taken. None, or more than one, raises and names the mailbox,
+    because a mention that lands on the wrong person notifies them.
+    """
+    require_tracker("ado_read.identity")
+    tok = token()
+    url = ("%s/_apis/identities?searchFilter=General&filterValue=%s&queryMembership=None"
+           "&api-version=%s" % (vssps_base(), urllib.parse.quote(str(email).strip()), WIT_API))
+    found = request(url, tok).get("value", []) or []
+    if len(found) != 1:
+        raise SystemExit("expected one tracker identity for %s, found %d"
+                         % (email, len(found)))
+    return {"id": str(found[0]["id"]), "name": found[0].get("providerDisplayName") or ""}
+
+
 def comments(item):
     require_tracker("ado_read.comments")
     tok = token()
