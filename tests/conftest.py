@@ -74,7 +74,7 @@ def remove_links_under(folder):
 def no_link_is_left_behind(tmp_path):
     """The links a test made are removed when it is over.
 
-    An installed home holds three junctions that point at desk and work in this checkout.
+    An installed home holds four junctions that point at desk, work and brief in this checkout.
     Left in a temp folder they are a way into the checkout for whatever clears that folder
     later: before Python 3.12 shutil.rmtree, which pytest clears old temp folders with,
     walked through a junction and deleted what was behind it. So no home outlives its test
@@ -83,7 +83,7 @@ def no_link_is_left_behind(tmp_path):
     yield
     remove_links_under(tmp_path)
     for name in ("desk/SKILL.md", "desk/desk-board/SKILL.md", "work/SKILL.md",
-                 "work/siteconfig.py"):
+                 "brief/SKILL.md", "work/siteconfig.py"):
         assert (ROOT / name).is_file(), name
 
 

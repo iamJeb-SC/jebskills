@@ -41,7 +41,7 @@ HOOK_FILES = ["__init__.py", "gate_production.py", "gate_prompt.py", "gate_stop.
               "show_toast.ps1", "gate_commit_pr_text.py"]
 SCRIPTS = ["ai_tone.py", "ai_tone_hook.py", "ado_note.py"]
 LINKS = {"desk": ROOT / "desk", "desk-board": ROOT / "desk" / "desk-board",
-         "work": ROOT / "work"}
+         "work": ROOT / "work", "brief": ROOT / "brief"}
 
 STRICT_CLONE = "C:/Git/Cornerstone"
 STRICT_ID = "ef7aac80-7756-44ae-8350-f70a669e3409"

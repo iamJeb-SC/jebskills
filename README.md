@@ -11,6 +11,7 @@ This file is the install guide. What is in here, and what you type to use each p
 | `work` | Skill | `/work <item>` or `/work <a few words>` | Takes one item from a written scope through a build to a report that a fresh agent has tried to disprove. The item is a work item number with a tracker and a short name without one. |
 | `desk` | Skill | `/desk`, `/desk <concern>`, `/desk <item>`, `/desk <a few words>`, `/desk check`, `/desk done <item>`, `/desk preprod <host> <schema> until <date> <note>`, `/desk close` | A foreman for one concern. It plans the work, writes a prompt for each `/work` session and opens it, checks what comes back against data and keeps a status log. It never builds. |
 | `desk-board` | Skill | `/desk-board` | Opens the read-only desk board, as a nodeterm web node or in the default browser. |
+| `brief` | Skill | `/brief <item>` or `/brief <a few words>` | Drafts a note that explains a piece of work to someone with no technical background, so they can talk it through with the business or decide on it. Posts it to the work item with a mention only on your word. |
 | `ado-note` | Command | `/ado-note <item> <sentence>` | Posts a one sentence note to a work item you own. With no tracker it says there is nowhere to post and stops. |
 | `recon` | Agent | Nothing. A session dispatches it. | A read-only fact finder for the front of a task. |
 | `falsifier` | Agent | Nothing. A session dispatches it. | Tries to disprove a build or a claim against data. |
@@ -32,7 +33,7 @@ In the commands below `<repo>` is the folder you cloned this repository into and
 py -X utf8 <repo>/install.py
 ```
 
-Everything goes under `<home>/.claude`. The gate is copied to `hooks/work`: `siteconfig.py`, five modules, the hook scripts in `hooks/work/hooks`, and a `site.json` that holds only an `install` section naming this checkout and the Python the hooks are started with. Seven hook entries are added to `settings.json` beside whatever is already there. Three links are made under `skills`, named `desk`, `desk-board` and `work`, each a junction to the folder of that name in this checkout, so the skills run from the clone and a `git pull` updates their text. `recon.md` and `falsifier.md` go to `agents`. `ai_tone.py`, `ai_tone_hook.py` and `ado_note.py` go to `scripts`. `ado-note.md` goes to `commands`.
+Everything goes under `<home>/.claude`. The gate is copied to `hooks/work`: `siteconfig.py`, five modules, the hook scripts in `hooks/work/hooks`, and a `site.json` that holds only an `install` section naming this checkout and the Python the hooks are started with. Seven hook entries are added to `settings.json` beside whatever is already there. Four links are made under `skills`, named `desk`, `desk-board`, `work` and `brief`, each a junction to the folder of that name in this checkout, so the skills run from the clone and a `git pull` updates their text. `recon.md` and `falsifier.md` go to `agents`. `ai_tone.py`, `ai_tone_hook.py` and `ado_note.py` go to `scripts`. `ado-note.md` goes to `commands`.
 
 To see what a run would do before it does anything, add `--dry-run`. It makes every check, prints one line for each item in the future tense and writes nothing.
 
@@ -42,7 +43,7 @@ py -X utf8 <repo>/install.py --dry-run
 
 The installer makes every check before its first write, so a run that is refused has changed nothing. A file that already holds the right bytes is left alone and reported as current. A file that differs is first copied to `<name>.bak-<date and time>` beside it and then replaced. A settings entry that is already there is recognised by the script it runs and is not added twice. The run ends with one line for each item saying created, current, replaced, linked, relinked or refused, and a second run straight after the first reports that nothing changed. A read-only file that would be replaced is one of the things refused up front. The one thing no check can see is a file another program holds open: such a run stops part way and says so, every file is still wholly old or wholly new, and the same command run again finishes it.
 
-A link is never forced. If one of the three names under `skills` is already a link to this checkout it is left alone. If it is a real folder or a file the run is refused and nothing is removed, with or without any flag. If it is a junction or a symbolic link that points somewhere else, the run is refused unless you add `--relink`, which removes the link itself, never the folder it points at, and makes a new one to this checkout.
+A link is never forced. If one of the four names under `skills` is already a link to this checkout it is left alone. If it is a real folder or a file the run is refused and nothing is removed, with or without any flag. If it is a junction or a symbolic link that points somewhere else, the run is refused unless you add `--relink`, which removes the link itself, never the folder it points at, and makes a new one to this checkout.
 
 ## What a machine with no site file gets
 
@@ -186,7 +187,7 @@ The first covers the installer and takes about a minute. The work and desk suite
 
 Nothing here installs a service or changes anything outside `<home>/.claude`, so removal is deleting what the installer made.
 
-Remove the three links under `<home>/.claude/skills`, named `desk`, `desk-board` and `work`. They are junctions, so remove the link and not what is behind it: `rmdir` in a command prompt takes a junction away and leaves the checkout alone.
+Remove the four links under `<home>/.claude/skills`, named `desk`, `desk-board`, `work` and `brief`. They are junctions, so remove the link and not what is behind it: `rmdir` in a command prompt takes a junction away and leaves the checkout alone.
 
 Open `<home>/.claude/settings.json` and take out the hook entries whose command runs a script under `hooks/work/hooks`: `gate_production.py` under `PreToolUse`, `gate_prompt.py` and `usage_guard.py` under `UserPromptSubmit`, `usage_guard.py` under `PostToolUse`, `gate_stop.py` and `notify_finished.py` under `Stop`, and `sweep_session.py` under `SessionEnd`. On a machine whose site asked for them, also take out `gate_commit_pr_text.py` under `PreToolUse` and the entry under `PostToolUse` that runs `scripts/ai_tone_hook.py`. Do this before deleting the files, since an entry that points at a missing script fails on every call.
 

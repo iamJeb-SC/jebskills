@@ -43,7 +43,7 @@ def test_a_hobby_install_into_an_empty_home(home, launcher, capsys):
 
     links_point_here(home)
     assert sorted(path.name for path in (profile(home) / "skills").iterdir()) == [
-        "desk", "desk-board", "work"]
+        "brief", "desk", "desk-board", "work"]
 
     for name in ("recon.md", "falsifier.md"):
         assert ((profile(home) / "agents" / name).read_bytes()
@@ -195,7 +195,7 @@ def test_the_links_a_test_leaves_are_removed_without_reaching_the_checkout(home)
     """The cleanup every test here ends with, called by hand so its count can be read."""
     from conftest import remove_links_under
     run(home)
-    assert remove_links_under(home) == 3
+    assert remove_links_under(home) == 4
     assert sorted(path.name for path in (profile(home) / "skills").iterdir()) == []
     for source in LINKS.values():
         assert (source / "SKILL.md").is_file()
@@ -265,7 +265,7 @@ def test_it_runs_from_any_folder_as_a_script(home, tmp_path):
     assert done.returncode == 0, done.stderr
     assert "Dry run: nothing was written." in done.stdout
     assert list(home.iterdir()) == []
-    assert len([line for line in done.stdout.splitlines() if line.startswith("will link")]) == 3
+    assert len([line for line in done.stdout.splitlines() if line.startswith("will link")]) == 4
 
 
 def test_started_as_a_script_with_no_home_from_a_test_it_refuses(tmp_path):
