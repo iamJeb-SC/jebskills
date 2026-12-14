@@ -16,7 +16,7 @@ file calls work/install/install_hooks.py for each of those and writes none of th
 What it adds is a look beforehand, so a part that is already as it should be is not
 written again and leaves no backup behind.
 
-Then the skill links, desk, desk-board and work under the skills folder, each a junction
+Then the skill links, desk, desk-board, work and brief under the skills folder, each a junction
 to this checkout made the way desk/install.py makes one. A link that already points here
 is left alone. Anything else at that path is refused, with one exception: with --relink a
 junction or a symbolic link that points somewhere else is replaced, by removing the link
@@ -71,6 +71,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 WORK = ROOT / "work"
 DESK = ROOT / "desk"
+BRIEF = ROOT / "brief"
 
 if str(WORK) not in sys.path:
     sys.path.insert(0, str(WORK))
@@ -101,7 +102,8 @@ def _load(name, path):
 gate_installer = _load("jebskills_install_hooks", WORK / "install" / "install_hooks.py")
 
 # The skill links: the name under the skills folder and the folder here it points at.
-LINKS = (("desk", DESK), ("desk-board", DESK / "desk-board"), ("work", WORK))
+LINKS = (("desk", DESK), ("desk-board", DESK / "desk-board"), ("work", WORK),
+         ("brief", BRIEF))
 AGENTS = ("recon.md", "falsifier.md")
 SCRIPTS = ("ai_tone.py", "ai_tone_hook.py", "ado_note.py")
 # Left by an earlier install and no longer shipped. It imports the lint and calls a

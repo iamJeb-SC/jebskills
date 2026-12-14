@@ -30,8 +30,9 @@ ensure_current_iteration  nothing. There is no sprint, so it returns None, which
 create_item             a new notes file under a key cut from the title, which it returns
                         where ado_write returns the new number. The project and the type
                         are not kept, and nobody is assigned.
-post_comment            appends a dated entry to Comments, and returns None as ado_write
-                        does. The cap on visible length holds as it does there.
+post_comment            appends a dated entry to Comments, and returns None where
+                        ado_write returns the comment as stored. The cap on visible
+                        length holds as it does there.
 
 Every write goes to a staging file beside the notes file and is moved over it, then the
 file is read back and compared with what was sent, and a write that does not read back
