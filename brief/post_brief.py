@@ -89,7 +89,9 @@ def build_html(paragraphs, anchors):
     divs = ["<div>%s</div>" % html.escape(part, quote=False) for part in paragraphs]
     if anchors and divs:
         divs[0] = "<div>%s %s" % (" ".join(anchors), divs[0][len("<div>"):])
-    return "".join(divs)
+    # A blank div between paragraphs is how the ADO editor itself spaces them; bare
+    # adjacent divs render as one block of text.
+    return "<div><br></div>".join(divs)
 
 
 def main(argv=None):

@@ -55,7 +55,7 @@ def test_a_dry_run_prints_the_html_and_posts_nothing(tmp_path, calls, capsys):
     out = capsys.readouterr().out
     anchor = ado_write.mention_html(GUID, "Jon Eberly")
     html = ("<div>%s The report counted some policies twice when a &amp; b &lt; c held, so "
-            "the total read 412.</div><div>From Monday it reads 398, and nothing else on the "
+            "the total read 412.</div><div><br></div><div>From Monday it reads 398, and nothing else on the "
             "page moves.</div>" % anchor)
     assert html in out.splitlines()
     assert "mention jon.eberly@sevencorners.com -> Jon Eberly %s" % GUID in out
@@ -76,7 +76,7 @@ def test_a_post_sends_the_html_and_says_what_landed(tmp_path, calls, capsys):
     assert len(calls["posts"]) == 1
     item, text = calls["posts"][0]
     assert item == 94050 and text.startswith('<div><a href="#" data-vss-mention="version:2.0,')
-    assert text.count("<div>") == 2
+    assert text.count("<div>") == 3 and text.count("<div><br></div>") == 1
     out = capsys.readouterr().out
     assert "posted comment 11, %d visible characters" % ado_write.visible_length(text) in out
 
@@ -128,7 +128,7 @@ def test_an_empty_note_is_refused(tmp_path, calls):
 
 
 def test_each_paragraph_is_escaped_into_a_div_with_the_anchors_first():
-    assert post_brief.build_html(["a < b", "c"], []) == "<div>a &lt; b</div><div>c</div>"
+    assert post_brief.build_html(["a < b", "c"], []) == "<div>a &lt; b</div><div><br></div><div>c</div>"
     assert post_brief.build_html(["a"], ["<x>", "<y>"]) == "<div><x> <y> a</div>"
 
 
