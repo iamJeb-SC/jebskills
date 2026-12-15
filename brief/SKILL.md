@@ -1,6 +1,6 @@
 ---
 name: brief
-description: Use when the user types /brief with a work item number or a few words. Drafts a note that explains a piece of work to someone with no technical background, such as a business analyst who relays tickets or a manager, so they can talk it through with the business face to face without coming back with questions. Drafts in chat; posts to the work item with a mention only on the user's word.
+description: Use when the user types /brief with a work item number or a few words. Drafts a note that explains a piece of work to someone with no technical background, such as a business analyst who relays tickets or a manager, so they can talk it through with the business face to face without coming back with questions. Drafts in chat; only on the user's word, creates a "Reply to requester" task for that person under the work item, or posts the note as a comment.
 ---
 
 # /brief
@@ -32,14 +32,18 @@ Then read it once as someone who has never heard of any of it and is about to ho
 
 4. Show the draft in chat, plain, inside one fenced block with nothing else in it. Under the block, in one message, give the open list: anything you could not confirm from a source and any question only the user can answer, each with your best guess. Write the draft alone, without that list, to a file in the session's scratchpad named `brief-<item>.txt`, as UTF-8 with one blank line between paragraphs, and rewrite it after each change the user asks for.
 
-5. Post only when the user says to, in words that name posting. Who gets mentioned is the user's call, given as an email address; never ping anyone during testing or on your own judgment. Run the dry run first and look at what it prints, then the real post:
+5. Post only when the user says to, in words that name posting or creating the task. Who it goes to is the user's call, by name or email address; a name alone is turned into an address from the item, the site reference or memory, and asked for when none of them has it. Never ping or assign anyone during testing or on your own judgment.
+
+A question or a closing goes up as a task named "Reply to requester" under the item, assigned to the reader, with the note as its description. No comment is posted as well, so the note lives in one place, and the reader closes the task once the requester has been answered. Run the dry run first and look at what it prints, then create it:
 
 ```
-py -X utf8 <tooling>/brief/post_brief.py --id <item> --file <scratchpad>/brief-<item>.txt --mention <email> --dry-run
-py -X utf8 <tooling>/brief/post_brief.py --id <item> --file <scratchpad>/brief-<item>.txt --mention <email>
+py -X utf8 <tooling>/brief/post_brief.py --id <item> --file <scratchpad>/brief-<item>.txt --reply-task <email> --dry-run
+py -X utf8 <tooling>/brief/post_brief.py --id <item> --file <scratchpad>/brief-<item>.txt --reply-task <email>
 ```
 
-The script refuses an item the user does not own, a note that fails the tone lint and a note holding chat markup. With no tracker there is nowhere to post: say so and stop at the draft. Tell the user in one line that it went up.
+An update owes nobody a reply, so it goes up as a comment: the same two commands with `--mention <email>` in place of `--reply-task <email>`. Use that for a question or a closing too when the user asks for a comment.
+
+The item's own state is left alone. The script refuses an item the user does not own, a second reply task while one is still open, a note that fails the tone lint and a note holding chat markup. When a reply task is already open, tell the user its number and let them decide. With no tracker there is nowhere to post: say so and stop at the draft. Tell the user in one line that it went up, with the task number when there is one.
 
 ## The shape
 

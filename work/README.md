@@ -138,8 +138,8 @@ siteconfig.py            the one place machine and employer values come from: th
 action_class.py          resolves a tool call to a gated action class, or to None
 run_record.py            the per-run record store, and the only writer of run state
 policy.py                measures which branches carry a blocking Azure DevOps policy
-ado_read.py              reads a work item, its parents and its comments, refusing items I do not own, and looks up the identity a mention needs
-ado_write.py             writes the agreed scope, tags, state and comments, linting prose first, and builds the anchor that mentions a person
+ado_read.py              reads a work item, its parents, its children and its comments, refusing items I do not own, and looks up the identity a mention needs
+ado_write.py             writes the agreed scope, tags, state, comments and child tasks, linting prose first, and builds the anchor that mentions a person
 hooks/gate_production.py PreToolUse gate: denies an unapproved production action
 hooks/gate_prompt.py     UserPromptSubmit: turns a typed word into an approval, a decline, a pause, a release, a preprod declaration or a desk binding
 hooks/gate_stop.py       Stop: blocks once when a build has recorded no verdict

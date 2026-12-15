@@ -138,6 +138,27 @@ def parent_chain(item):
     return chain
 
 
+def children(raw):
+    """The direct children of an already read item, as {"id", "type", "title", "state"}."""
+    require_tracker("ado_read.children")
+    ids = [r["url"].rstrip("/").split("/")[-1] for r in raw["relations"]
+           if r.get("rel") == "System.LinkTypes.Hierarchy-Forward"]
+    if not ids:
+        return []
+    tok = token()
+    found = []
+    # The batch read takes 200 ids at most.
+    for at in range(0, len(ids), 200):
+        url = ("%s_apis/wit/workitems?ids=%s&fields=System.WorkItemType,System.Title,"
+               "System.State&api-version=%s" % (ORG, ",".join(ids[at:at + 200]), WIT_API))
+        for item in request(url, tok).get("value", []) or []:
+            fields = item.get("fields", {})
+            found.append({"id": item.get("id"), "type": fields.get("System.WorkItemType"),
+                          "title": fields.get("System.Title") or "",
+                          "state": fields.get("System.State")})
+    return found
+
+
 def vssps_base(org=None):
     """The identity service address for an organisation url, with no slash at the end.
 

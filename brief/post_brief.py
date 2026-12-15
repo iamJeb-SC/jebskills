@@ -1,8 +1,10 @@
 """Post a brief, a note that explains a piece of work to a reader with no technical
-background, as a comment on a work item, with real mentions when asked for.
+background, on a work item: as a "Reply to requester" task under it when the reader owes
+the requester a reply, or as a comment, with real mentions when asked for.
 
 Usage:
   py -X utf8 post_brief.py --id 94050 --file note.txt --dry-run
+  py -X utf8 post_brief.py --id 94050 --file note.txt --reply-task someone@example.com
   py -X utf8 post_brief.py --id 94050 --file note.txt --mention someone@example.com
 
 The note is a UTF-8 plain text file, paragraphs separated by one blank line. It is linted
@@ -12,9 +14,13 @@ Each --mention is looked up as a tracker identity and its anchor goes at the sta
 first paragraph, because a plain @mailbox in a comment is stripped by Azure DevOps and
 notifies nobody.
 
+--reply-task creates the task under the item, assigned to that mailbox, with the note as its
+description and no comment, so the note lives in one place. It is refused while the item
+already has an open task of that name. It cannot be combined with --mention.
+
 The item is read before any mention is looked up, so an item assigned to anyone but the
-tracker owner is refused first. --dry-run prints the mentions it found and the HTML it
-would post, and posts nothing. A machine with no tracker gets one line and a non-zero exit.
+tracker owner is refused first. --dry-run prints who it found and the HTML it
+would post, and posts or creates nothing. A machine with no tracker gets one line and a non-zero exit.
 
 The work modules are found the way ado_note.py finds siteconfig: the work folder beside
 this script's folder, which is the checkout's own work folder whether the script is run
@@ -68,6 +74,8 @@ def load_work():
 
 
 NO_TRACKER = "no tracker is configured on this machine, so there is nowhere to post a brief"
+REPLY_TASK_TITLE = "Reply to requester"
+_DONE = ("closed", "removed")
 _PARAGRAPH_GAP = re.compile(r"\n[ \t]*\n")
 
 
@@ -94,11 +102,22 @@ def build_html(paragraphs, anchors):
     return "<div><br></div>".join(divs)
 
 
+def refuse_second_task(ado_read, raw):
+    """Raise when the item already has an open reply task, naming it."""
+    for child in ado_read.children(raw):
+        if (child["title"].strip().lower() == REPLY_TASK_TITLE.lower()
+                and str(child["state"]).lower() not in _DONE):
+            raise SystemExit("refusing to create: #%s already has an open reply task, #%s [%s]"
+                             % (raw["id"], child["id"], child["state"]))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="post_brief.py")
     ap.add_argument("--id", required=True, type=int)
     ap.add_argument("--file", required=True)
-    ap.add_argument("--mention", action="append", default=[], metavar="EMAIL")
+    where = ap.add_mutually_exclusive_group()
+    where.add_argument("--mention", action="append", default=[], metavar="EMAIL")
+    where.add_argument("--reply-task", metavar="EMAIL")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
 
@@ -107,6 +126,12 @@ def main(argv=None):
         ado_read.require_tracker("post_brief")
     except ado_read.NoTracker:
         raise SystemExit(NO_TRACKER)
+
+    reader = None
+    if args.reply_task is not None:
+        reader = args.reply_task.strip()
+        if not reader:
+            raise SystemExit("refusing to create: --reply-task needs an email address")
 
     text, paragraphs = read_note(args.file)
     if not paragraphs:
@@ -117,6 +142,23 @@ def main(argv=None):
     # Before any mention is looked up: an item someone else owns is refused here.
     raw = ado_read.read_item(args.id)
     fields = raw.get("fields", {})
+
+    if reader:
+        refuse_second_task(ado_read, raw)
+        found = ado_read.identity(reader)
+        body = build_html(paragraphs, [])
+        print("#%d  %s  [%s / %s]" % (args.id, fields.get("System.Title", ""),
+                                      raw.get("project"), fields.get("System.State", "")))
+        print("task \"%s\" under #%d, assigned to %s (%s)"
+              % (REPLY_TASK_TITLE, args.id, found["name"], reader))
+        if args.dry_run:
+            print(body)
+            print("dry run, nothing created")
+            return 0
+        made = ado_write.create_child_task(raw, REPLY_TASK_TITLE, body, reader)
+        print("created task #%s, %d visible characters"
+              % (made["id"], ado_write.visible_length(made["fields"]["System.Description"])))
+        return 0
 
     mentions = []
     for email in dict.fromkeys(m.strip() for m in args.mention if m.strip()):

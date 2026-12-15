@@ -340,6 +340,46 @@ def create_item(project, wit_type, title, description):
     return ado_read.request(url, tok, method="POST", body=ops)["id"]
 
 
+def create_child_task(parent, title, description, assignee):
+    """Create a Task under an already read item, assigned to one mailbox. Returns it read back.
+
+    The fields and the parent link go in one request, so a task never exists without its
+    parent. The task takes the parent's area, and the team's current sprint where there is
+    one, otherwise the parent's. The parent has to be the owner's, the task does not.
+    Raises, naming the task, when the assignee, the parent or the description did not land.
+    """
+    ado_read.require_tracker("ado_write.create_child_task")
+    ado_read.assert_owned(parent["fields"], parent["id"])
+    refuse_unless_plain(title + "\n" + _lint_text(description), "prose", "create", "the new task")
+    project = parent["project"]
+    sprint = current_iteration(project) if project in PROJECT_TEAM else None
+    ops = [{"op": "add", "path": "/fields/" + name, "value": value} for name, value in (
+        ("System.Title", title),
+        ("System.Description", description),
+        ("System.AssignedTo", assignee),
+        ("System.AreaPath", parent["fields"].get("System.AreaPath")),
+        ("System.IterationPath", sprint or parent["fields"].get("System.IterationPath")),
+    ) if value]
+    ops.append({"op": "add", "path": "/relations/-",
+                "value": {"rel": "System.LinkTypes.Hierarchy-Reverse",
+                          "url": "%s_apis/wit/workItems/%s" % (ado_read.ORG, parent["id"])}})
+    url = ("%s%s/_apis/wit/workitems/$Task?api-version=%s"
+           % (ado_read.ORG, urllib.parse.quote(project), ado_read.WIT_API))
+    made = ado_read.request(url, ado_read.token(), method="POST", body=ops)["id"]
+    landed = ado_read.read_item(made, check_owner=False)
+    holder = (landed["fields"].get("System.AssignedTo") or {}).get("uniqueName", "")
+    if holder.lower() != assignee.lower():
+        raise SystemExit("task #%s was created but is assigned to %s, not %s"
+                         % (made, holder or "nobody", assignee))
+    if not any(r.get("rel") == "System.LinkTypes.Hierarchy-Reverse"
+               and r["url"].rstrip("/").split("/")[-1] == str(parent["id"])
+               for r in landed["relations"]):
+        raise SystemExit("task #%s was created but is not under #%s" % (made, parent["id"]))
+    if visible_length(landed["fields"].get("System.Description", "")) < visible_length(description):
+        raise SystemExit("task #%s was created but its description landed truncated" % made)
+    return landed
+
+
 # Real markup only: a comment, a script or style element with everything inside it, or a
 # known HTML tag whose attributes, if any, carry quoted values, which is the only shape
 # Azure DevOps writes. Any <...> span used to go, so "a < b ... > c" in prose hid

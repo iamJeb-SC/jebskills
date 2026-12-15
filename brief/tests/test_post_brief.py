@@ -137,3 +137,64 @@ def test_crlf_and_blank_lines_with_spaces_separate_paragraphs(tmp_path):
     path.write_bytes(b"\xef\xbb\xbfFirst.\r\n  \r\nSecond.\r\n")
     _text, parts = post_brief.read_note(str(path))
     assert parts == ["First.", "Second."]
+
+
+@pytest.fixture
+def tasks(calls, monkeypatch):
+    """calls, with the item's children and a recorded task creation beside it."""
+    calls["children"], calls["made"] = [], []
+
+    def create_child_task(parent, title, description, assignee):
+        calls["made"].append((parent["id"], title, description, assignee))
+        return {"id": 96200, "fields": {"System.Description": description}}
+
+    monkeypatch.setattr(ado_read, "children", lambda raw: calls["children"])
+    monkeypatch.setattr(ado_write, "create_child_task", create_child_task)
+    return calls
+
+
+def reply(tmp_path, *more):
+    return post_brief.main(["--id", "94050", "--file", note_file(tmp_path),
+                            "--reply-task", "reader@example.com"] + list(more))
+
+
+def test_a_reply_task_dry_run_creates_nothing(tmp_path, tasks, capsys):
+    assert reply(tmp_path, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert 'task "Reply to requester" under #94050, assigned to Jon Eberly (reader@example.com)' in out
+    assert "<div>The report counted" in out and "dry run, nothing created" in out
+    assert tasks["made"] == [] and tasks["posts"] == []
+
+
+def test_a_reply_task_holds_the_note_and_posts_no_comment(tmp_path, tasks, capsys):
+    reply(tmp_path)
+    (parent, title, body, who), = tasks["made"]
+    assert (parent, title, who) == (94050, "Reply to requester", "reader@example.com")
+    assert body.startswith("<div>The report counted") and "data-vss-mention" not in body
+    assert tasks["posts"] == []
+    assert "created task #96200" in capsys.readouterr().out
+
+
+def test_a_second_open_reply_task_is_refused_before_the_reader_is_looked_up(tmp_path, tasks):
+    tasks["children"] = [{"id": 96199, "type": "Task", "title": "reply to requester ", "state": "New"}]
+    with pytest.raises(SystemExit) as stopped:
+        reply(tmp_path)
+    assert "#96199" in str(stopped.value)
+    assert tasks["made"] == [] and tasks["requests"] == []
+
+
+def test_a_closed_reply_task_or_another_child_does_not_stop_a_new_one(tmp_path, tasks):
+    tasks["children"] = [
+        {"id": 1, "type": "Task", "title": "Reply to requester", "state": "Closed"},
+        {"id": 2, "type": "Task", "title": "Build the view", "state": "Active"}]
+    reply(tmp_path)
+    assert len(tasks["made"]) == 1
+
+
+def test_a_reply_task_and_a_mention_cannot_be_combined_and_a_blank_reader_is_refused(tmp_path, tasks):
+    with pytest.raises(SystemExit):
+        reply(tmp_path, "--mention", "jon.eberly@sevencorners.com")
+    with pytest.raises(SystemExit) as stopped:
+        post_brief.main(["--id", "94050", "--file", note_file(tmp_path), "--reply-task", " "])
+    assert "email" in str(stopped.value)
+    assert tasks["made"] == [] and tasks["posts"] == []
